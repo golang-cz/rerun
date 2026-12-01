@@ -32,11 +32,18 @@ func runTUI(targets []Target, cfg *Config, signals <-chan os.Signal) int {
 	defer tty.restore()
 
 	model := newConfigTUI(targets, cfg)
-	if programStatusEnabled() {
+	switch detectStatusTarget(os.Getenv) {
+	case statusOSC:
 		// Records go out through the renderer while it runs; the last clear
 		// goes straight to the terminal once it has let go.
 		model.programStatus = newProgramStatus()
 		defer model.programStatus.close(os.Stdout)
+	case statusHerdrLegacy:
+		events, _ := model.group.sink.(tuiSink)
+		model.herdr = newHerdrReporter(os.Getenv("HERDR_PANE_ID"), runHerdr, func(err error) {
+			events.notice("herdr status off: " + err.Error())
+		})
+		defer model.herdr.close()
 	}
 	for _, n := range cfg.Notices {
 		model.group.sink.emit(event{kind: evNotice, line: "── " + oneLine(n) + " ──"})
@@ -86,12 +93,6 @@ func runTUI(targets []Target, cfg *Config, signals <-chan os.Signal) int {
 		return 1
 	}
 	return code
-}
-
-// programStatusEnabled reports whether the terminal gets OSC 7501 records;
-// RERUN_PROGRAM_STATUS=0 opts out.
-func programStatusEnabled() bool {
-	return os.Getenv("RERUN_PROGRAM_STATUS") != "0"
 }
 
 // Bottom-line input modes. inputNone means no bar is open.
@@ -201,6 +202,7 @@ type tuiTarget struct {
 type tuiModel struct {
 	group         *targetGroup
 	programStatus *programStatus
+	herdr         *herdrReporter
 	// missing is the optional imports whose file is absent, drawn after the list.
 	missing []missingImport
 	events  <-chan event
@@ -457,6 +459,15 @@ type tuiModel struct {
 type tuiSink chan event
 
 func (s tuiSink) emit(ev event) { s <- ev }
+
+// notice shows line in the stream from outside the runners, dropping it rather
+// than blocking once the TUI no longer reads.
+func (s tuiSink) notice(line string) {
+	select {
+	case s <- event{kind: evNotice, line: "── " + oneLine(line) + " ──"}:
+	default:
+	}
+}
 
 func newTUI(targets []Target) *tuiModel {
 	events := make(chan event, 4096)

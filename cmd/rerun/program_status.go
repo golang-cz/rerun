@@ -17,6 +17,16 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+// syncStatus reports the rows wherever this run sends status, and returns the
+// command that writes any queued OSC records.
+func (m *tuiModel) syncStatus() tea.Cmd {
+	if m.herdr != nil {
+		m.herdr.report(summarize(m.targets))
+	}
+	m.programStatus.sync(m.targets)
+	return m.programStatus.cmd()
+}
+
 // statusQueue holds OSC 7501 records until the renderer writes them. sync
 // appends on the model's event loop; String empties the queue when Bubble Tea
 // writes a tea.Raw carrying it, also on the event loop. Whichever RawMsg runs

@@ -87,8 +87,7 @@ func (m *tuiModel) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	}
 	defer m.keepCursor(m.cursor, m.cursorKey())
 	defer func() {
-		m.programStatus.sync(m.targets)
-		if raw := m.programStatus.cmd(); raw != nil {
+		if raw := m.syncStatus(); raw != nil {
 			cmd = tea.Batch(cmd, raw)
 		}
 	}()

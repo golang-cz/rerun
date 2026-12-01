@@ -399,19 +399,6 @@ func TestProgramStatusSummaryInView(t *testing.T) {
 	}
 }
 
-func TestProgramStatusOptOut(t *testing.T) {
-	t.Setenv("RERUN_PROGRAM_STATUS", "0")
-	if programStatusEnabled() {
-		t.Fatal(`RERUN_PROGRAM_STATUS=0 still reports`)
-	}
-	for _, value := range []string{"", "1", "false"} {
-		t.Setenv("RERUN_PROGRAM_STATUS", value)
-		if !programStatusEnabled() {
-			t.Fatalf("%q disabled the reports", value)
-		}
-	}
-}
-
 func TestStopTargetClearsHealth(t *testing.T) {
 	m := newTestModel(t, target("api"))
 	row := m.targets[0]
