@@ -32,20 +32,15 @@ func runTUI(targets []Target, cfg *Config, signals <-chan os.Signal) int {
 	defer tty.restore()
 
 	model := newConfigTUI(targets, cfg)
-	// One writer for both, so a frame and a status record never interleave.
-	out := &lockedStdout{out: os.Stdout, file: os.Stdout}
-	if programStatusEnabled() {
-		model.programStatus = newProgramStatus(out)
-		defer model.programStatus.close()
-	}
+	model.statusSink = newStatusSink(os.Getenv, os.Stdout, tuiSink(model.events).notice)
+	defer model.statusSink.close()
 	for _, n := range cfg.Notices {
-		model.group.sink.emit(event{kind: evNotice, line: "── " + oneLine(n) + " ──"})
+		model.group.sink.emit(noticeEvent(n))
 	}
 	model.group.start()
 
 	program := tea.NewProgram(model,
 		tea.WithFPS(30), // one frame per uptime tick is plenty; 60fps just redraws
-		tea.WithOutput(out),
 		tea.WithoutSignalHandler(),
 	)
 
@@ -87,12 +82,6 @@ func runTUI(targets []Target, cfg *Config, signals <-chan os.Signal) int {
 		return 1
 	}
 	return code
-}
-
-// programStatusEnabled reports whether the terminal gets OSC 7501 records;
-// RERUN_PROGRAM_STATUS=0 opts out.
-func programStatusEnabled() bool {
-	return os.Getenv("RERUN_PROGRAM_STATUS") != "0"
 }
 
 // Bottom-line input modes. inputNone means no bar is open.
@@ -200,11 +189,13 @@ type tuiTarget struct {
 // tuiModel is the whole screen: the target list on the left, the stream on
 // the right.
 type tuiModel struct {
-	group         *targetGroup
-	programStatus *programStatus
+	group *targetGroup
+	// statusSink is where the rows' build and health go, besides the screen.
+	statusSink statusSink
 	// missing is the optional imports whose file is absent, drawn after the list.
 	missing []missingImport
-	events  <-chan event
+	// events is what the runners send; the status sink's notices go in too.
+	events chan event
 	// stop is closed once bubbletea has released the terminal, which retires
 	// every pending event reader.
 	stop chan struct{}
@@ -459,12 +450,27 @@ type tuiSink chan event
 
 func (s tuiSink) emit(ev event) { s <- ev }
 
+// notice shows line in the stream from outside the runners, dropping it rather
+// than blocking once the TUI no longer reads.
+func (s tuiSink) notice(line string) {
+	select {
+	case s <- noticeEvent(line):
+	default:
+	}
+}
+
+// noticeEvent is line as a framed notice in the stream.
+func noticeEvent(line string) event {
+	return event{kind: evNotice, line: "── " + oneLine(line) + " ──"}
+}
+
 func newTUI(targets []Target) *tuiModel {
 	events := make(chan event, 4096)
 	group := newTargetGroup(targets, tuiSink(events), "")
 
 	m := &tuiModel{
 		group:      group,
+		statusSink: noStatus{},
 		events:     events,
 		stop:       make(chan struct{}),
 		version:    version,

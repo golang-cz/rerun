@@ -5,24 +5,23 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/golang-cz/rerun"
 )
 
 // Consume exactly one complete OSC frame, with no other bytes in the stream.
-func takeStatus(t *testing.T, out *bytes.Buffer, topic, state string) map[string]string {
+func takeStatus(t *testing.T, out *programStatus, topic, state string) map[string]string {
 	t.Helper()
-	frame := out.String()
-	out.Reset()
+	frame := out.queued.String()
 	body, start := strings.CutPrefix(frame, "\x1b]7501;")
-	body, end := strings.CutSuffix(body, "\x1b\\")
+	body, end := strings.CutSuffix(body, "\x07")
 	if !start || !end || strings.ContainsRune(body, '\x1b') || len(frame) > 4096 {
 		t.Fatalf("invalid frame: %q", frame)
 	}
@@ -45,14 +44,14 @@ func takeStatus(t *testing.T, out *bytes.Buffer, topic, state string) map[string
 
 // statusModel is a TUI that reports program status to out. apply feeds an
 // event the way Update does, syncing the report after it.
-func statusModel(t *testing.T, targets ...Target) (m *tuiModel, out *bytes.Buffer, apply func(event)) {
+func statusModel(t *testing.T, targets ...Target) (m *tuiModel, out *programStatus, apply func(event)) {
 	t.Helper()
-	out = &bytes.Buffer{}
 	m = newTestModel(t, targets...)
-	m.programStatus = newProgramStatus(out)
+	out = newProgramStatus(io.Discard)
+	m.statusSink = out
 	apply = func(ev event) {
 		m.applyEvent(ev)
-		m.programStatus.sync(m.targets)
+		out.sync(m.targets)
 	}
 	return m, out, apply
 }
@@ -91,29 +90,28 @@ func TestProgramStatusCleanup(t *testing.T) {
 	emit := func(kind eventKind, target string) { apply(event{kind: kind, target: target}) }
 	emit(evBuildStarted, "a")
 	emit(evBuildStarted, "b")
-	out.Reset()
+	_ = out.queued.String()
 	emit(evBuildCancelled, "a")
 	a := takeStatus(t, out, "build", "clear")["id"]
 	i := m.targetIndex("b")
 	m.stopTarget(i)
-	m.programStatus.sync(m.targets)
+	out.sync(m.targets)
 	b := takeStatus(t, out, "build", "clear")["id"]
 	if a == b {
 		t.Fatal("targets share a record")
 	}
 	emit(evBuildFailed, "b") // queued before the runner processes the stop
-	if out.Len() != 0 || m.targets[i].state != stateStopped || m.targets[i].buildFailed {
-		t.Fatalf("a cancelled build's result reached a stopped row: %q, state %v", out.String(), m.targets[i].state)
+	if out.queued.buf.Len() > 0 || m.targets[i].state != stateStopped || m.targets[i].buildFailed {
+		t.Fatalf("a cancelled build's result reached a stopped row: %q, state %v", out.queued.String(), m.targets[i].state)
 	}
 	emit(evBuildFailed, "a")
-	out.Reset()
+	_ = out.queued.String()
 	m.rebuildRows(&configChange{})
-	m.programStatus.sync(m.targets)
+	out.sync(m.targets)
 	takeStatus(t, out, "build", "clear")
 	emit(evBuildFailed, "a") // retired target
-	m.programStatus.close()
-	if out.Len() != 0 {
-		t.Fatalf("unexpected report after removal: %q", out.String())
+	if out.queued.buf.Len() > 0 {
+		t.Fatalf("unexpected report after removal: %q", out.queued.String())
 	}
 }
 
@@ -151,8 +149,8 @@ func TestProgramStatusRejectedStopKeepsBuild(t *testing.T) {
 	for m.targets[0].runner.control(ctrlReboot) {
 	}
 	m.stopTarget(0)
-	m.programStatus.sync(m.targets)
-	if out.Len() != 0 || !m.targets[0].building {
+	out.sync(m.targets)
+	if out.queued.buf.Len() > 0 || !m.targets[0].building {
 		t.Fatal("a rejected stop cleared the build")
 	}
 }
@@ -165,8 +163,8 @@ func TestProgramStatusRetryAfterSpawnFailure(t *testing.T) {
 	apply(event{kind: evRunnerErr, target: "api", err: fmt.Errorf("spawn failed")})
 	takeStatus(t, out, "health", "clear")
 	m.rebootTarget(0)
-	m.programStatus.sync(m.targets)
-	if out.Len() != 0 {
+	out.sync(m.targets)
+	if out.queued.buf.Len() > 0 {
 		t.Fatal("retry reported the previous process's health")
 	}
 }
@@ -178,9 +176,9 @@ func TestProgramStatusReloadDropsBuild(t *testing.T) {
 	apply(event{kind: evBuildStarted, target: "api"})
 	takeStatus(t, out, "build", "working")
 	m.rebuildRows(&configChange{targets: []Target{spec}, runners: m.group.runners})
-	m.programStatus.sync(m.targets)
-	if out.Len() != 0 {
-		t.Fatalf("reconciliation cleared an ongoing build: %q", out.String())
+	out.sync(m.targets)
+	if out.queued.buf.Len() > 0 {
+		t.Fatalf("reconciliation cleared an ongoing build: %q", out.queued.String())
 	}
 
 	spec.Build = ""
@@ -211,18 +209,23 @@ func TestProgramStatusDoesNotInferComposeServiceHealth(t *testing.T) {
 	m, out, apply := statusModel(t, Target{Name: "db", Kind: composeKind})
 	apply(event{kind: evStarted, target: "db", at: m.now})
 	apply(event{kind: evHealth, target: "db", runAt: m.now, health: healthUnhealthy})
-	if out.Len() != 0 {
-		t.Fatalf("reported container health as service health: %q", out.String())
+	if out.queued.buf.Len() > 0 {
+		t.Fatalf("reported container health as service health: %q", out.queued.String())
 	}
 }
 
 func TestProgramStatusWireLimitsAndShutdown(t *testing.T) {
-	var out bytes.Buffer
-	s := newProgramStatus(&out)
+	var quit bytes.Buffer
+	s := newProgramStatus(&quit)
 	name := "a/\x1b:\x07\x80" + strings.Repeat("界", 100)
-	row := &tuiTarget{spec: Target{Name: name}, state: stateExited, buildFailed: true}
-	s.sync([]*tuiTarget{row})
-	fields := takeStatus(t, &out, "build", "error")
+	rows := []*tuiTarget{{spec: Target{Name: name}, state: stateExited, buildFailed: true}}
+	if s.sync(rows) == nil {
+		t.Fatal("queued records but no command to write them")
+	}
+	fields := takeStatus(t, s, "build", "error")
+	if s.sync(rows) != nil {
+		t.Fatal("an unchanged sync still asks for a write")
+	}
 	title, err := base64.StdEncoding.DecodeString(fields["title"])
 	if err != nil || len(title) > 192 || !utf8.Valid(title) || !strings.HasPrefix(string(title), "a/:") || printable(string(title), false) != string(title) {
 		t.Fatalf("invalid title: %q (%v)", title, err)
@@ -231,9 +234,54 @@ func TestProgramStatusWireLimitsAndShutdown(t *testing.T) {
 		t.Fatalf("bad message %q", fields["msg"])
 	}
 	s.close()
-	s.close()
-	if got, want := out.String(), "\x1b]7501;id=rerun/"+s.run+":state=clear\x1b\\"; got != want {
+	if got, want := quit.String(), "\x1b]7501;state=clear\x07"; got != want {
 		t.Fatalf("shutdown output %q, want %q", got, want)
+	}
+}
+
+// The queue keeps report order however the tea.Raw commands carrying it are
+// scheduled: the first write takes everything, later ones find it empty.
+func TestStatusFlushKeepsOrderAcrossWrites(t *testing.T) {
+	m, out, _ := statusModel(t, target("api"))
+	m.applyEvent(event{kind: evBuildStarted, target: "api"})
+	first := out.sync(m.targets)
+	m.applyEvent(event{kind: evBuildFailed, target: "api"})
+	second := out.sync(m.targets)
+	if first == nil || second == nil {
+		t.Fatal("a sync with records returned no command")
+	}
+	raw := func(c tea.Cmd) string { return fmt.Sprint(c().(tea.RawMsg).Msg) }
+	got := raw(second) + raw(first) // the later command runs first
+	if strings.Index(got, "state=working") > strings.Index(got, "state=error") || strings.Count(got, "\x1b]7501;") != 2 {
+		t.Fatalf("records out of order: %q", got)
+	}
+	if out.queued.buf.Len() > 0 {
+		t.Fatal("records left behind")
+	}
+}
+
+// The queue keeps its order even if a Raw is formatted off the event loop
+// while sync is still queueing: every take gets a whole prefix of what is left.
+func TestStatusQueueTakesInOrderAcrossGoroutines(t *testing.T) {
+	q := &statusQueue{}
+	var got strings.Builder
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 500 {
+			got.WriteString(q.String())
+		}
+	}()
+	var want strings.Builder
+	for i := range 500 {
+		rec := fmt.Sprintf("<%d>", i)
+		q.add(rec)
+		want.WriteString(rec)
+	}
+	<-done
+	got.WriteString(q.String())
+	if got.String() != want.String() {
+		t.Fatalf("records reordered or lost:\n got %q\nwant %q", got.String(), want.String())
 	}
 }
 
@@ -303,74 +351,75 @@ func TestStopAckNeverGoesNegative(t *testing.T) {
 }
 
 func TestProgramStatusRunNamespace(t *testing.T) {
-	var first, second bytes.Buffer
-	one, two := newProgramStatus(&first), newProgramStatus(&second)
+	one, two := newProgramStatus(io.Discard), newProgramStatus(io.Discard)
 	if one.run == two.run {
 		t.Fatalf("both runs use the namespace %q", one.run)
 	}
 	rows := []*tuiTarget{{spec: Target{Name: "api"}, state: stateExited, buildFailed: true}}
 	one.sync(rows)
 	two.sync(rows)
-	if id := takeStatus(t, &first, "build", "error")["id"]; !strings.HasPrefix(id, "rerun/"+one.run+"/") {
+	if id := takeStatus(t, one, "build", "error")["id"]; !strings.HasPrefix(id, "rerun/"+one.run+"/") {
 		t.Fatalf("id %q is outside this run's subtree", id)
 	}
-	twoID := takeStatus(t, &second, "build", "error")["id"]
-	one.close()
-	if got, want := first.String(), "\x1b]7501;id=rerun/"+one.run+":state=clear\x1b\\"; got != want {
-		t.Fatalf("quit wrote %q, want %q", got, want)
-	}
-	if strings.Contains(first.String(), two.run) {
-		t.Fatalf("quit cleared another run's records: %q", first.String())
-	}
-	if second.String() != "" {
-		t.Fatalf("another run's quit touched these records: %q", second.String())
-	}
-	two.close()
-	if second.String() != "\x1b]7501;id=rerun/"+two.run+":state=clear\x1b\\" {
-		t.Fatalf("unexpected shutdown output: %q", second.String())
-	}
-	if !strings.Contains(twoID, "/"+two.run+"/") {
-		t.Fatalf("id %q does not name its run", twoID)
+	if id := takeStatus(t, two, "build", "error")["id"]; !strings.HasPrefix(id, "rerun/"+two.run+"/") {
+		t.Fatalf("id %q is outside this run's subtree", id)
 	}
 }
 
-func TestLockedStdoutKeepsWritesWhole(t *testing.T) {
-	var buf bytes.Buffer
-	w := &lockedStdout{out: &buf}
-	const writers, chunks, size = 8, 25, 512
-	var group sync.WaitGroup
-	for i := range writers {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			line := strings.Repeat(strconv.Itoa(i), size) + "\n"
-			for range chunks {
-				_, _ = w.Write([]byte(line))
-			}
-		}()
+func TestSummarize(t *testing.T) {
+	building := func(name string) *tuiTarget { return &tuiTarget{spec: Target{Name: name}, building: true} }
+	failed := func(name string) *tuiTarget { return &tuiTarget{spec: Target{Name: name}, buildFailed: true} }
+	unhealthy := func(name string) *tuiTarget {
+		return &tuiTarget{spec: Target{Name: name}, state: stateRunning, runStarted: true, health: healthUnhealthy}
 	}
-	group.Wait()
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	if len(lines) != writers*chunks {
-		t.Fatalf("got %d lines, want %d", len(lines), writers*chunks)
-	}
-	for _, line := range lines {
-		if len(line) != size || strings.Count(line, line[:1]) != size {
-			t.Fatalf("a write was split: %q", line)
+	for _, tc := range []struct {
+		name string
+		rows []*tuiTarget
+		want statusReport
+	}{
+		{"none", nil, reportIdle},
+		{"all quiet", []*tuiTarget{{spec: Target{Name: "api"}, state: stateRunning}}, reportIdle},
+		{"one building", []*tuiTarget{building("api")}, statusReport{"working", "Building api"}},
+		{"three building", []*tuiTarget{building("a"), building("b"), building("c")}, statusReport{"working", "Building a, b, c"}},
+		{"many building", []*tuiTarget{building("a"), building("b"), building("c"), building("d")}, statusReport{"working", "Building 4 targets"}},
+		{"failure beats building", []*tuiTarget{building("web"), failed("api")}, statusReport{"error", "api: build failed"}},
+		{"unhealthy", []*tuiTarget{unhealthy("api")}, statusReport{"error", "api: health check failed"}},
+		{"both", []*tuiTarget{failed("a"), unhealthy("b")}, statusReport{"error", "a: build failed; b: health check failed"}},
+		{"many failed", []*tuiTarget{failed("a"), failed("b"), failed("c"), failed("d")}, statusReport{"error", "a, b and 2 more: build failed"}},
+		{"compose and stopped rows report nothing", []*tuiTarget{
+			{spec: Target{Name: "db", Kind: composeKind}, buildFailed: true},
+			{spec: Target{Name: "api"}, state: stateStopped, buildFailed: true},
+		}, reportIdle},
+	} {
+		if got := summarize(rowReports(tc.rows)); got != tc.want {
+			t.Errorf("%s: summarize = %+v, want %+v", tc.name, got, tc.want)
 		}
 	}
 }
 
-func TestProgramStatusOptOut(t *testing.T) {
-	t.Setenv("RERUN_PROGRAM_STATUS", "0")
-	if programStatusEnabled() {
-		t.Fatal(`RERUN_PROGRAM_STATUS=0 still reports`)
-	}
-	for _, value := range []string{"", "1", "false"} {
-		t.Setenv("RERUN_PROGRAM_STATUS", value)
-		if !programStatusEnabled() {
-			t.Fatalf("%q disabled the reports", value)
+// The summary rides on the view as the record with no id, starts idle so it
+// never has to go back to none, and follows the rows.
+func TestProgramStatusSummaryInView(t *testing.T) {
+	m, _, apply := statusModel(t, target("api"))
+	want := func(state tea.ProgramState, msg string) {
+		t.Helper()
+		got := m.View().ProgramStatus
+		if got == nil || got.ID != "" || got.App != "rerun" || got.State != state || got.Message != msg {
+			t.Fatalf("view status = %+v, want %s %q", got, state, msg)
 		}
+	}
+	want(tea.ProgramStateIdle, "")
+	apply(event{kind: evBuildStarted, target: "api"})
+	want(tea.ProgramStateWorking, "Building api")
+	apply(event{kind: evBuildFailed, target: "api"})
+	want(tea.ProgramStateError, "api: build failed")
+	apply(event{kind: evBuildStarted, target: "api"})
+	apply(event{kind: evBuildOK, target: "api"})
+	want(tea.ProgramStateIdle, "")
+
+	m.statusSink = noStatus{}
+	if got := m.View().ProgramStatus; got != nil {
+		t.Fatalf("status off still reports %+v", got)
 	}
 }
 
