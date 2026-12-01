@@ -129,8 +129,8 @@ rerun --on a b --except c d -- <cmd> --on is an explicit watchlist keyword
     such as Rex, get one record per target, plus a summary for rerun as a whole:
     `error` naming the failing targets, `working` while anything builds, `idle` otherwise.
   - herdr-core, the herdr app and rodeo read only the summary, and list rerun under agents.
-  - The herdr 0.9.5 terminal app ignores OSC 7501. Inside it, rerun reports the summary
-    with `herdr pane report-agent` instead: a failure shows as `blocked` with its message.
+  - The herdr 0.9.5 terminal app swallows OSC 7501. Inside it, rerun also reports the summary
+    with `herdr pane report-agent`: a failure shows as `blocked` with its message.
   - Quitting clears everything rerun reported.
   - Set `RERUN_PROGRAM_STATUS=0` to turn off these reports.
 

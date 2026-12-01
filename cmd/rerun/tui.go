@@ -32,10 +32,10 @@ func runTUI(targets []Target, cfg *Config, signals <-chan os.Signal) int {
 	defer tty.restore()
 
 	model := newConfigTUI(targets, cfg)
-	model.statusSink = newStatusSink(os.Getenv, os.Stdout, model.sink.notice)
+	model.statusSink = newStatusSink(os.Getenv, os.Stdout, tuiSink(model.events).notice)
 	defer model.statusSink.close()
 	for _, n := range cfg.Notices {
-		model.sink.emit(noticeEvent(n))
+		model.group.sink.emit(noticeEvent(n))
 	}
 	model.group.start()
 
@@ -192,11 +192,10 @@ type tuiModel struct {
 	group *targetGroup
 	// statusSink is where the rows' build and health go, besides the screen.
 	statusSink statusSink
-	// sink is the send side of events, for notices from outside the runners.
-	sink tuiSink
 	// missing is the optional imports whose file is absent, drawn after the list.
 	missing []missingImport
-	events  <-chan event
+	// events is what the runners send; the status sink's notices go in too.
+	events chan event
 	// stop is closed once bubbletea has released the terminal, which retires
 	// every pending event reader.
 	stop chan struct{}
@@ -467,13 +466,11 @@ func noticeEvent(line string) event {
 
 func newTUI(targets []Target) *tuiModel {
 	events := make(chan event, 4096)
-	sink := tuiSink(events)
-	group := newTargetGroup(targets, sink, "")
+	group := newTargetGroup(targets, tuiSink(events), "")
 
 	m := &tuiModel{
 		group:      group,
 		statusSink: noStatus{},
-		sink:       sink,
 		events:     events,
 		stop:       make(chan struct{}),
 		version:    version,

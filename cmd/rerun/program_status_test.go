@@ -19,7 +19,7 @@ import (
 // Consume exactly one complete OSC frame, with no other bytes in the stream.
 func takeStatus(t *testing.T, out *programStatus, topic, state string) map[string]string {
 	t.Helper()
-	frame := out.take()
+	frame := out.queued.String()
 	body, start := strings.CutPrefix(frame, "\x1b]7501;")
 	body, end := strings.CutSuffix(body, "\x07")
 	if !start || !end || strings.ContainsRune(body, '\x1b') || len(frame) > 4096 {
@@ -90,7 +90,7 @@ func TestProgramStatusCleanup(t *testing.T) {
 	emit := func(kind eventKind, target string) { apply(event{kind: kind, target: target}) }
 	emit(evBuildStarted, "a")
 	emit(evBuildStarted, "b")
-	out.take()
+	_ = out.queued.String()
 	emit(evBuildCancelled, "a")
 	a := takeStatus(t, out, "build", "clear")["id"]
 	i := m.targetIndex("b")
@@ -101,16 +101,16 @@ func TestProgramStatusCleanup(t *testing.T) {
 		t.Fatal("targets share a record")
 	}
 	emit(evBuildFailed, "b") // queued before the runner processes the stop
-	if out.queued.Len() > 0 || m.targets[i].state != stateStopped || m.targets[i].buildFailed {
+	if out.queued.buf.Len() > 0 || m.targets[i].state != stateStopped || m.targets[i].buildFailed {
 		t.Fatalf("a cancelled build's result reached a stopped row: %q, state %v", out.queued.String(), m.targets[i].state)
 	}
 	emit(evBuildFailed, "a")
-	out.take()
+	_ = out.queued.String()
 	m.rebuildRows(&configChange{})
 	out.sync(m.targets)
 	takeStatus(t, out, "build", "clear")
 	emit(evBuildFailed, "a") // retired target
-	if out.queued.Len() > 0 {
+	if out.queued.buf.Len() > 0 {
 		t.Fatalf("unexpected report after removal: %q", out.queued.String())
 	}
 }
@@ -150,7 +150,7 @@ func TestProgramStatusRejectedStopKeepsBuild(t *testing.T) {
 	}
 	m.stopTarget(0)
 	out.sync(m.targets)
-	if out.queued.Len() > 0 || !m.targets[0].building {
+	if out.queued.buf.Len() > 0 || !m.targets[0].building {
 		t.Fatal("a rejected stop cleared the build")
 	}
 }
@@ -164,7 +164,7 @@ func TestProgramStatusRetryAfterSpawnFailure(t *testing.T) {
 	takeStatus(t, out, "health", "clear")
 	m.rebootTarget(0)
 	out.sync(m.targets)
-	if out.queued.Len() > 0 {
+	if out.queued.buf.Len() > 0 {
 		t.Fatal("retry reported the previous process's health")
 	}
 }
@@ -177,7 +177,7 @@ func TestProgramStatusReloadDropsBuild(t *testing.T) {
 	takeStatus(t, out, "build", "working")
 	m.rebuildRows(&configChange{targets: []Target{spec}, runners: m.group.runners})
 	out.sync(m.targets)
-	if out.queued.Len() > 0 {
+	if out.queued.buf.Len() > 0 {
 		t.Fatalf("reconciliation cleared an ongoing build: %q", out.queued.String())
 	}
 
@@ -209,7 +209,7 @@ func TestProgramStatusDoesNotInferComposeServiceHealth(t *testing.T) {
 	m, out, apply := statusModel(t, Target{Name: "db", Kind: composeKind})
 	apply(event{kind: evStarted, target: "db", at: m.now})
 	apply(event{kind: evHealth, target: "db", runAt: m.now, health: healthUnhealthy})
-	if out.queued.Len() > 0 {
+	if out.queued.buf.Len() > 0 {
 		t.Fatalf("reported container health as service health: %q", out.queued.String())
 	}
 }
@@ -255,8 +255,33 @@ func TestStatusFlushKeepsOrderAcrossWrites(t *testing.T) {
 	if strings.Index(got, "state=working") > strings.Index(got, "state=error") || strings.Count(got, "\x1b]7501;") != 2 {
 		t.Fatalf("records out of order: %q", got)
 	}
-	if out.queued.Len() > 0 {
+	if out.queued.buf.Len() > 0 {
 		t.Fatal("records left behind")
+	}
+}
+
+// The queue keeps its order even if a Raw is formatted off the event loop
+// while sync is still queueing: every take gets a whole prefix of what is left.
+func TestStatusQueueTakesInOrderAcrossGoroutines(t *testing.T) {
+	q := &statusQueue{}
+	var got strings.Builder
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 500 {
+			got.WriteString(q.String())
+		}
+	}()
+	var want strings.Builder
+	for i := range 500 {
+		rec := fmt.Sprintf("<%d>", i)
+		q.add(rec)
+		want.WriteString(rec)
+	}
+	<-done
+	got.WriteString(q.String())
+	if got.String() != want.String() {
+		t.Fatalf("records reordered or lost:\n got %q\nwant %q", got.String(), want.String())
 	}
 }
 
@@ -366,7 +391,7 @@ func TestSummarize(t *testing.T) {
 			{spec: Target{Name: "api"}, state: stateStopped, buildFailed: true},
 		}, reportIdle},
 	} {
-		if got := summarize(tc.rows); got != tc.want {
+		if got := summarize(rowReports(tc.rows)); got != tc.want {
 			t.Errorf("%s: summarize = %+v, want %+v", tc.name, got, tc.want)
 		}
 	}

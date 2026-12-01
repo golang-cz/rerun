@@ -43,23 +43,25 @@ herdr 0.9.5: nothing arrives (tested 2026-11-30).
 
 ## Design
 
-### Status target, chosen once at startup
+### Status sink, chosen once at startup
 ```go
-type statusTarget int // statusOff, statusOSC, statusHerdrLegacy
+type statusSink interface { sync(targets) tea.Cmd; summary() *tea.ProgramStatus; close() }
 
-func detectStatusTarget(env func(string) string) statusTarget
+func newStatusSink(getenv func(string) string, term io.Writer, notice func(string)) statusSink
 ```
-- `RERUN_PROGRAM_STATUS=0` → `statusOff`.
-- `HERDR_PANE_ID` set and `HC_TERMINAL_ID` unset → `statusHerdrLegacy`. herdr 0.9.5 sets `HERDR_PANE_ID`; herdr-core panes set `HC_TERMINAL_ID`/`HC_SESSION` and no `HERDR_*` (checked in rodeo).
-- Otherwise → `statusOSC`. Terminals that don't understand it ignore it. No support query: Claude Code had timeout trouble with herdr-core's reply, and sending blind is enough.
+- `RERUN_PROGRAM_STATUS=0` → `noStatus`.
+- Otherwise → `programStatus` (OSC 7501). Terminals that don't understand it ignore it. No support query: Claude Code had timeout trouble with herdr-core's reply, and sending blind is enough.
+- `HERDR_PANE_ID` set and `HC_TERMINAL_ID` unset → the same `programStatus`, with a `herdrReporter` attached that also gets the summary.
+  herdr 0.9.5 sets `HERDR_PANE_ID` and swallows OSC 7501 (checked 2026-12-01: a Rex pane running herdr receives no records), so the OSC records are harmless there.
+  herdr-core panes set `HC_TERMINAL_ID`/`HC_SESSION` and no `HERDR_*` (checked in rodeo).
 
 ### One source of truth: the rows
-- `rowReports(t)` stays: what each row's build and health cells say.
-- New `summarize(targets) statusReport`, a pure function:
+- `rowReports(targets) []rowReport` reads each row's build and health cells once per sync.
+- New `summarize(rows) statusReport`, a pure function:
   - any build or health error → `error`, message names the targets ("app: build failed", "app, web: build failed", "api: health check failed");
   - else anything building → `working`, "Building app" or "Building 3 targets";
   - else → `idle`.
-- `summarize` uses the same `rowReports` per row, so the summary and the per-target records can never disagree.
+- The per-target records and `summarize` read the same `[]rowReport`, so they can never disagree.
 
 ### OSC target (Rex, herdr-core)
 - **Summary:** `View()` sets `v.ProgramStatus = &tea.ProgramStatus{State, App: "rerun", Title, Message}` from `summarize`, with no `ID`.
@@ -78,15 +80,16 @@ func detectStatusTarget(env func(string) string) statusTarget
 - On each summary change: `herdr pane report-agent --source rerun --agent rerun --state <s> [--message <m>] --seq <n> $HERDR_PANE_ID`.
   `error` → `blocked` with the message. `--seq` increases, so herdr drops an out-of-order report.
 - On quit: `herdr pane release-agent --source rerun --agent rerun --seq <n> $HERDR_PANE_ID`, waiting up to ~1 s.
-- No OSC in this mode: herdr 0.9.5 drops it, and any outer terminal (Rex) can't see through herdr anyway.
+- OSC still goes out in this mode: herdr 0.9.5 swallows it, so it costs nothing and keeps one code path.
 - The command runner is a field (`func(ctx, args ...string) error`), so tests don't run `herdr`.
 - A failed or missing `herdr` call is logged once to the event stream and then disables the reporter. It never fails rerun.
 
 ### Where the code goes
-- `program_status.go`: `detectStatusTarget`, `summarize`, the per-target `sync` with the queue. Stays under ~250 lines.
-- `herdr_status.go` (new): `herdrReporter`.
-- `tui_view.go`: one line in `View()`. `tui_update.go`: the existing deferred `sync` also returns the `tea.Raw` command.
-- `tui.go`: start-up picks the target, quit clears or releases. `tui.go` is already over 2,000 lines, so it gets no new logic beyond the wiring.
+- `status.go`: `statusSink`, `newStatusSink`, `noStatus`, `rowReports`, `summarize`.
+- `program_status.go`: the OSC sink, its per-target `sync` and the locked `statusQueue`.
+- `herdr_status.go`: `herdrReporter`.
+- `tui_view.go`: one line in `View()`. `tui_update.go`: `Update` batches the sink's command after every message but mouse motion.
+- `tui.go`: start-up picks the sink, quit closes it. `tui.go` is already over 2,000 lines, so it gets no new logic beyond the wiring.
 
 ## Steps (one commit each, tests green after each)
 1. **Upgrade** Bubble Tea v2.2.0, Bubbles v2.2.2, Lipgloss v2.1.1, `x/ansi` v0.12.0 (the change already in go.mod). Run tests and `make lint`. No behavior change.
@@ -94,7 +97,7 @@ func detectStatusTarget(env func(string) string) statusTarget
    Rex sees the same records; only the ending changes from `ESC \` to BEL.
    Adapt `program_status_test.go` to read the queue.
 3. **Summary record:** `summarize` + `View.ProgramStatus` + clear on quit. Table tests for `summarize`; a test that `View()` carries it.
-4. **Legacy herdr reporter:** `detectStatusTarget` + `herdrReporter`. Table tests for detection; reporter tests with a fake runner:
+4. **Legacy herdr reporter:** `newStatusSink` + `herdrReporter`. Table tests for sink selection; reporter tests with a fake runner:
    arguments, mapping, increasing `--seq`, latest wins, release on quit, disables itself after a failure.
 5. **Docs:** README section on terminal status (Rex, herdr-core/app/rodeo, herdr 0.9.5, `RERUN_PROGRAM_STATUS=0`).
 

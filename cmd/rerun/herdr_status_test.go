@@ -15,13 +15,14 @@ import (
 func TestNewStatusSink(t *testing.T) {
 	type kind string
 	kindOf := func(s statusSink) kind {
-		switch s.(type) {
+		switch s := s.(type) {
 		case noStatus:
 			return "off"
 		case *programStatus:
+			if s.herdr != nil {
+				return "osc+herdr"
+			}
 			return "osc"
-		case *herdrReporter:
-			return "herdr"
 		}
 		return "unknown"
 	}
@@ -34,7 +35,7 @@ func TestNewStatusSink(t *testing.T) {
 		{"opt out", map[string]string{"RERUN_PROGRAM_STATUS": "0"}, "off"},
 		{"opt out beats herdr", map[string]string{"RERUN_PROGRAM_STATUS": "0", "HERDR_PANE_ID": "p1"}, "off"},
 		{"other values keep it on", map[string]string{"RERUN_PROGRAM_STATUS": "false"}, "osc"},
-		{"herdr 0.9.5", map[string]string{"HERDR_PANE_ID": "p1"}, "herdr"},
+		{"herdr 0.9.5", map[string]string{"HERDR_PANE_ID": "p1"}, "osc+herdr"},
 		{"herdr-core", map[string]string{"HC_TERMINAL_ID": "t1", "HC_SESSION": "work"}, "osc"},
 		{"herdr-core inside a herdr pane", map[string]string{"HERDR_PANE_ID": "p1", "HC_TERMINAL_ID": "t1"}, "osc"},
 	} {
@@ -99,7 +100,7 @@ func flag(args []string, name string) string {
 
 func TestHerdrReporterReportsAndReleases(t *testing.T) {
 	f := newFakeHerdr()
-	h := newHerdrReporter("p7", f.run, nil)
+	h := newHerdrReporter("p7", f.run, func(error) {})
 	h.report(statusReport{"working", "Building api"})
 	f.wait(t, 1)
 	h.report(statusReport{"working", "Building api"}) // unchanged: nothing sent
@@ -141,7 +142,7 @@ func TestHerdrReporterReportsAndReleases(t *testing.T) {
 func TestHerdrReporterLatestWins(t *testing.T) {
 	f := newFakeHerdr()
 	f.gate = make(chan struct{})
-	h := newHerdrReporter("p1", f.run, nil)
+	h := newHerdrReporter("p1", f.run, func(error) {})
 	h.report(statusReport{"working", "Building a"})
 	<-f.entered // the worker took it and is inside the call
 	h.report(statusReport{"working", "Building a, b"})
@@ -183,25 +184,26 @@ func TestHerdrReporterTurnsOffAfterFailure(t *testing.T) {
 
 func TestHerdrReporterNoReleaseWithoutReport(t *testing.T) {
 	f := newFakeHerdr()
-	h := newHerdrReporter("p1", f.run, nil)
+	h := newHerdrReporter("p1", f.run, func(error) {})
 	h.close()
 	if calls := f.snapshot(); len(calls) != 0 {
 		t.Fatalf("released a pane it never reported: %q", calls)
 	}
 }
 
+// Inside herdr 0.9.5 the OSC records and the summary still go out, since
+// herdr swallows them, and the summary also reaches the herdr CLI.
 func TestSyncStatusFeedsHerdr(t *testing.T) {
 	f := newFakeHerdr()
-	m := newTestModel(t, target("api"))
-	h := newHerdrReporter("p1", f.run, nil)
-	t.Cleanup(h.close)
-	m.statusSink = h
+	m, out, _ := statusModel(t, target("api"))
+	out.herdr = newHerdrReporter("p1", f.run, func(error) {})
+	t.Cleanup(out.close)
 	m.applyEvent(event{kind: evBuildStarted, target: "api"})
-	if cmd := m.statusSink.sync(m.targets); cmd != nil {
-		t.Fatal("herdr mode queued OSC records")
+	if cmd := m.statusSink.sync(m.targets); cmd == nil {
+		t.Fatal("herdr mode dropped the OSC records")
 	}
-	if got := m.View().ProgramStatus; got != nil {
-		t.Fatalf("herdr mode put %+v on the view", got)
+	if got := m.View().ProgramStatus; got == nil || got.Message != "Building api" {
+		t.Fatalf("view status = %+v, want the summary", got)
 	}
 	f.wait(t, 1)
 	if c := f.snapshot()[0]; flag(c, "--state") != "working" || flag(c, "--message") != "Building api" {

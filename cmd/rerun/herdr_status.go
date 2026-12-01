@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -32,7 +31,7 @@ const (
 )
 
 // herdrReporter reports rerun's summary to herdr 0.9.5 as the pane's agent
-// state. One worker runs the CLI so a slow call never holds up the event loop;
+// state, for programStatus, since herdr 0.9.5 swallows OSC 7501. One worker runs the CLI so a slow call never holds up the event loop;
 // a state that changes while a call runs replaces any state still waiting.
 type herdrReporter struct {
 	latest chan statusReport
@@ -54,14 +53,6 @@ func newHerdrReporter(pane string, run herdrRunner, onErr func(error)) *herdrRep
 	go h.loop()
 	return h
 }
-
-func (h *herdrReporter) sync(targets []*tuiTarget) tea.Cmd {
-	h.report(summarize(targets))
-	return nil
-}
-
-// summary is nil: herdr 0.9.5 drops OSC 7501, so View carries nothing.
-func (h *herdrReporter) summary() *tea.ProgramStatus { return nil }
 
 // report queues r unless it is the state last queued. It never blocks: the
 // event loop is the only sender, so after taking a stale state out the one
@@ -134,9 +125,7 @@ func (c *herdrCLI) call(cmd string, timeout time.Duration, flags ...string) {
 	defer cancel()
 	if err := c.run(ctx, args...); err != nil {
 		c.failed = true
-		if c.onErr != nil {
-			c.onErr(fmt.Errorf("herdr pane %s: %w", cmd, err))
-		}
+		c.onErr(fmt.Errorf("herdr pane %s: %w", cmd, err))
 	}
 }
 
