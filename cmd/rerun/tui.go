@@ -32,11 +32,11 @@ func runTUI(targets []Target, cfg *Config, signals <-chan os.Signal) int {
 	defer tty.restore()
 
 	model := newConfigTUI(targets, cfg)
-	// One writer for both, so a frame and a status record never interleave.
-	out := &lockedStdout{out: os.Stdout, file: os.Stdout}
 	if programStatusEnabled() {
-		model.programStatus = newProgramStatus(out)
-		defer model.programStatus.close()
+		// Records go out through the renderer while it runs; the last clear
+		// goes straight to the terminal once it has let go.
+		model.programStatus = newProgramStatus()
+		defer model.programStatus.close(os.Stdout)
 	}
 	for _, n := range cfg.Notices {
 		model.group.sink.emit(event{kind: evNotice, line: "── " + oneLine(n) + " ──"})
@@ -45,7 +45,6 @@ func runTUI(targets []Target, cfg *Config, signals <-chan os.Signal) int {
 
 	program := tea.NewProgram(model,
 		tea.WithFPS(30), // one frame per uptime tick is plenty; 60fps just redraws
-		tea.WithOutput(out),
 		tea.WithoutSignalHandler(),
 	)
 

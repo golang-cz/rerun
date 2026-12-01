@@ -80,13 +80,18 @@ func (m *tuiModel) Init() tea.Cmd {
 	return tea.Batch(tickCmd(), waitForEvents(m.events, m.stop), tea.RequestBackgroundColor)
 }
 
-func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *tuiModel) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	// A motion report changes no row, so it skips the cursor follow every other message runs.
 	if mm, ok := msg.(tea.MouseMotionMsg); ok {
 		return m.handleMouse(mm)
 	}
 	defer m.keepCursor(m.cursor, m.cursorKey())
-	defer func() { m.programStatus.sync(m.targets) }()
+	defer func() {
+		m.programStatus.sync(m.targets)
+		if raw := m.programStatus.cmd(); raw != nil {
+			cmd = tea.Batch(cmd, raw)
+		}
+	}()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height

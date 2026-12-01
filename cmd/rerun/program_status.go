@@ -4,47 +4,65 @@ import (
 	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"unicode/utf8"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
-// Insurance, not a live race: os.File already writes whole; Fd stays so bubbletea still sees a terminal.
-type lockedStdout struct {
-	mu   sync.Mutex
-	out  io.Writer
-	file *os.File
+// statusQueue holds OSC 7501 records until the renderer writes them. sync
+// appends on the model's event loop; String empties the queue when Bubble Tea
+// writes a tea.Raw carrying it, also on the event loop. Whichever RawMsg runs
+// first writes everything queued so far, in order, so the async tea.Raw
+// commands can never put an old error after its clear.
+type statusQueue struct {
+	mu  sync.Mutex
+	buf strings.Builder
 }
 
-func (w *lockedStdout) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.out.Write(p)
+func (q *statusQueue) Write(p []byte) (int, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.buf.Write(p)
 }
 
-func (w *lockedStdout) Read(p []byte) (int, error) { return w.file.Read(p) }
-func (w *lockedStdout) Fd() uintptr                { return w.file.Fd() }
+// String returns the queued records and empties the queue.
+func (q *statusQueue) String() string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	s := q.buf.String()
+	q.buf.Reset()
+	return s
+}
 
-// Close is a no-op: the process owns stdout and term.File wants the method.
-func (w *lockedStdout) Close() error { return nil }
+func (q *statusQueue) pending() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.buf.Len() > 0
+}
 
 // programStatus mirrors each row's build and health cells to the terminal as
 // OSC 7501 program status. It holds no state of its own beyond what it last
 // reported: sync derives every record from the rows.
 type programStatus struct {
-	out    io.Writer
+	out    *statusQueue
 	run    string
 	active map[statusKey]statusRecord
 }
 
 type statusKey struct{ target, topic string }
 
-type statusReport struct{ state, msg string }
+type statusReport struct {
+	state ansi.ProgramState
+	msg   string
+}
 
 // statusRecord is the id a record was reported under, so a change reuses it
 // instead of hashing the target again.
@@ -54,13 +72,21 @@ type statusRecord struct {
 }
 
 var (
-	reportBuilding    = statusReport{"working", "Building"}
-	reportBuildFailed = statusReport{"error", "Build failed"}
-	reportUnhealthy   = statusReport{"error", "Health check failed"}
+	reportBuilding    = statusReport{ansi.ProgramStateWorking, "Building"}
+	reportBuildFailed = statusReport{ansi.ProgramStateError, "Build failed"}
+	reportUnhealthy   = statusReport{ansi.ProgramStateError, "Health check failed"}
 )
 
-func newProgramStatus(out io.Writer) *programStatus {
-	return &programStatus{out: out, run: runID(), active: map[statusKey]statusRecord{}}
+func newProgramStatus() *programStatus {
+	return &programStatus{out: &statusQueue{}, run: runID(), active: map[statusKey]statusRecord{}}
+}
+
+// cmd hands the queued records to the renderer, or is nil when none are queued.
+func (s *programStatus) cmd() tea.Cmd {
+	if s == nil || !s.out.pending() {
+		return nil
+	}
+	return tea.Raw(s.out)
 }
 
 // runID names this run's subtree: two rerun instances watching the same target
@@ -134,15 +160,15 @@ func (s *programStatus) sync(targets []*tuiTarget) {
 	slices.SortFunc(clears, byKey)
 	slices.SortFunc(reports, byKey)
 	for _, k := range clears {
-		fmt.Fprintf(s.out, "\x1b]7501;id=%s:state=clear\x1b\\", s.idFor(k))
+		io.WriteString(s.out, ansi.ClearProgramStatusID(s.idFor(k)))
 		delete(s.active, k)
 	}
-	enc := base64.StdEncoding.EncodeToString
 	for _, k := range reports {
 		r := want[k]
 		id := s.idFor(k)
-		fmt.Fprintf(s.out, "\x1b]7501;id=%s:app=rerun:state=%s:title=%s:msg=%s\x1b\\",
-			id, r.state, enc([]byte(statusTitle(k.target))), enc([]byte(r.msg)))
+		io.WriteString(s.out, ansi.SetProgramStatus(ansi.ProgramStatus{
+			State: r.state, ID: id, App: "rerun", Title: statusTitle(k.target), Message: r.msg,
+		}))
 		s.active[k] = statusRecord{id: id, last: r}
 	}
 }
@@ -156,10 +182,11 @@ func (s *programStatus) idFor(k statusKey) string {
 	return fmt.Sprintf("rerun/%s/%x/%s", s.run, hash[:12], k.topic)
 }
 
-// close clears this run's subtree, on quit.
-func (s *programStatus) close() {
+// close clears this run's subtree to w, on quit. The renderer is gone by then,
+// so w is the terminal itself.
+func (s *programStatus) close(w io.Writer) {
 	if s != nil && len(s.active) > 0 {
-		fmt.Fprintf(s.out, "\x1b]7501;id=rerun/%s:state=clear\x1b\\", s.run)
+		io.WriteString(w, ansi.ClearProgramStatusID("rerun/"+s.run))
 		clear(s.active)
 	}
 }
