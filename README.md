@@ -123,16 +123,10 @@ rerun --on a b --except c d -- <cmd> --on is an explicit watchlist keyword
   press `space` on them.
 - On a terminal, target mode opens the TUI. Piped or non-TTY output stays plain
   prefixed lines.
-- The target TUI reports builds in progress, build failures, and failing health checks
-  to the terminal around it:
-  - Terminals that support [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status),
-    such as Rex, get one record per target, plus a summary for rerun as a whole:
-    `error` naming the failing targets, `working` while anything builds, `idle` otherwise.
-  - herdr-core, the herdr app and rodeo read only the summary, and list rerun under agents.
-  - The herdr 0.9.5 terminal app swallows OSC 7501. Inside it, rerun also reports the summary
-    with `herdr pane report-agent`: a failure shows as `blocked` with its message.
-  - Quitting clears everything rerun reported.
-  - Set `RERUN_PROGRAM_STATUS=0` to turn off these reports.
+- In terminals that support [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status),
+  such as Rex and herdr-core, the target TUI reports builds in progress, build failures,
+  and failing health checks. Inside herdr 0.9.5, it reports them through the `herdr` CLI.
+  Set `RERUN_PROGRAM_STATUS=0` to turn off these reports.
 
 ### Flags
 
