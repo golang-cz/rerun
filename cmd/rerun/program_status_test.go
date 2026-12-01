@@ -109,10 +109,8 @@ func TestProgramStatusCleanup(t *testing.T) {
 	m.programStatus.sync(m.targets)
 	takeStatus(t, out, "build", "clear")
 	emit(evBuildFailed, "a") // retired target
-	var quit bytes.Buffer
-	m.programStatus.close(&quit)
-	if out.pending() || quit.Len() != 0 {
-		t.Fatalf("unexpected report after removal: %q %q", out.String(), quit.String())
+	if out.pending() {
+		t.Fatalf("unexpected report after removal: %q", out.String())
 	}
 }
 
@@ -237,7 +235,7 @@ func TestProgramStatusWireLimitsAndShutdown(t *testing.T) {
 	var quit bytes.Buffer
 	s.close(&quit)
 	s.close(&quit)
-	if got, want := quit.String(), "\x1b]7501;state=clear:id=rerun/"+s.run+"\x07"; got != want {
+	if got, want := quit.String(), "\x1b]7501;state=clear\x07"; got != want {
 		t.Fatalf("shutdown output %q, want %q", got, want)
 	}
 }
@@ -342,10 +340,62 @@ func TestProgramStatusRunNamespace(t *testing.T) {
 	if id := takeStatus(t, two.out, "build", "error")["id"]; !strings.HasPrefix(id, "rerun/"+two.run+"/") {
 		t.Fatalf("id %q is outside this run's subtree", id)
 	}
-	var quit bytes.Buffer
-	one.close(&quit)
-	if got, want := quit.String(), "\x1b]7501;state=clear:id=rerun/"+one.run+"\x07"; got != want {
-		t.Fatalf("quit wrote %q, want %q", got, want)
+}
+
+func TestSummarize(t *testing.T) {
+	building := func(name string) *tuiTarget { return &tuiTarget{spec: Target{Name: name}, building: true} }
+	failed := func(name string) *tuiTarget { return &tuiTarget{spec: Target{Name: name}, buildFailed: true} }
+	unhealthy := func(name string) *tuiTarget {
+		return &tuiTarget{spec: Target{Name: name}, state: stateRunning, runStarted: true, health: healthUnhealthy}
+	}
+	for _, tc := range []struct {
+		name string
+		rows []*tuiTarget
+		want statusReport
+	}{
+		{"none", nil, reportIdle},
+		{"all quiet", []*tuiTarget{{spec: Target{Name: "api"}, state: stateRunning}}, reportIdle},
+		{"one building", []*tuiTarget{building("api")}, statusReport{"working", "Building api"}},
+		{"three building", []*tuiTarget{building("a"), building("b"), building("c")}, statusReport{"working", "Building a, b, c"}},
+		{"many building", []*tuiTarget{building("a"), building("b"), building("c"), building("d")}, statusReport{"working", "Building 4 targets"}},
+		{"failure beats building", []*tuiTarget{building("web"), failed("api")}, statusReport{"error", "api: build failed"}},
+		{"unhealthy", []*tuiTarget{unhealthy("api")}, statusReport{"error", "api: health check failed"}},
+		{"both", []*tuiTarget{failed("a"), unhealthy("b")}, statusReport{"error", "a: build failed; b: health check failed"}},
+		{"many failed", []*tuiTarget{failed("a"), failed("b"), failed("c"), failed("d")}, statusReport{"error", "a, b and 2 more: build failed"}},
+		{"compose and stopped rows report nothing", []*tuiTarget{
+			{spec: Target{Name: "db", Kind: composeKind}, buildFailed: true},
+			{spec: Target{Name: "api"}, state: stateStopped, buildFailed: true},
+		}, reportIdle},
+	} {
+		if got := summarize(tc.rows); got != tc.want {
+			t.Errorf("%s: summarize = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The summary rides on the view as the record with no id, starts idle so it
+// never has to go back to none, and follows the rows.
+func TestProgramStatusSummaryInView(t *testing.T) {
+	m, _, apply := statusModel(t, target("api"))
+	want := func(state tea.ProgramState, msg string) {
+		t.Helper()
+		got := m.View().ProgramStatus
+		if got == nil || got.ID != "" || got.App != "rerun" || got.State != state || got.Message != msg {
+			t.Fatalf("view status = %+v, want %s %q", got, state, msg)
+		}
+	}
+	want(tea.ProgramStateIdle, "")
+	apply(event{kind: evBuildStarted, target: "api"})
+	want(tea.ProgramStateWorking, "Building api")
+	apply(event{kind: evBuildFailed, target: "api"})
+	want(tea.ProgramStateError, "api: build failed")
+	apply(event{kind: evBuildStarted, target: "api"})
+	apply(event{kind: evBuildOK, target: "api"})
+	want(tea.ProgramStateIdle, "")
+
+	m.programStatus = nil
+	if got := m.View().ProgramStatus; got != nil {
+		t.Fatalf("status off still reports %+v", got)
 	}
 }
 

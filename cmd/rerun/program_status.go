@@ -49,12 +49,18 @@ func (q *statusQueue) pending() bool {
 }
 
 // programStatus mirrors each row's build and health cells to the terminal as
-// OSC 7501 program status. It holds no state of its own beyond what it last
-// reported: sync derives every record from the rows.
+// OSC 7501 program status: one record per row and cell under this run's
+// subtree, for terminals that list them (Rex), and a summary in the record
+// with no id, the only one herdr-core reads. It holds no state of its own
+// beyond what it last reported: sync derives every record from the rows.
 type programStatus struct {
 	out    *statusQueue
 	run    string
 	active map[statusKey]statusRecord
+	// whole is the summary View reports. It starts idle and never goes back
+	// to none: clearing the record with no id clears every record in the pane.
+	whole  statusReport
+	closed bool
 }
 
 type statusKey struct{ target, topic string }
@@ -75,10 +81,19 @@ var (
 	reportBuilding    = statusReport{ansi.ProgramStateWorking, "Building"}
 	reportBuildFailed = statusReport{ansi.ProgramStateError, "Build failed"}
 	reportUnhealthy   = statusReport{ansi.ProgramStateError, "Health check failed"}
+	reportIdle        = statusReport{state: ansi.ProgramStateIdle}
 )
 
 func newProgramStatus() *programStatus {
-	return &programStatus{out: &statusQueue{}, run: runID(), active: map[statusKey]statusRecord{}}
+	return &programStatus{out: &statusQueue{}, run: runID(), active: map[statusKey]statusRecord{}, whole: reportIdle}
+}
+
+// summary is the record with no id, for View. Nil when status is off.
+func (s *programStatus) summary() *tea.ProgramStatus {
+	if s == nil {
+		return nil
+	}
+	return &tea.ProgramStatus{State: s.whole.state, App: "rerun", Message: s.whole.msg}
 }
 
 // cmd hands the queued records to the renderer, or is nil when none are queued.
@@ -128,6 +143,7 @@ func (s *programStatus) sync(targets []*tuiTarget) {
 	if s.active == nil {
 		s.active = map[statusKey]statusRecord{}
 	}
+	s.whole = summarize(targets)
 	want := make(map[statusKey]statusReport, 2*len(targets))
 	for _, t := range targets {
 		build, health := rowReports(t)
@@ -173,6 +189,49 @@ func (s *programStatus) sync(targets []*tuiTarget) {
 	}
 }
 
+// summarize is rerun as a whole, from the same cells the per-row records
+// come from: an error names the failing targets, else anything building is
+// working, else idle.
+func summarize(targets []*tuiTarget) statusReport {
+	var failed, unhealthy, building []string
+	for _, t := range targets {
+		build, health := rowReports(t)
+		switch build {
+		case reportBuildFailed:
+			failed = append(failed, t.spec.Name)
+		case reportBuilding:
+			building = append(building, t.spec.Name)
+		}
+		if health == reportUnhealthy {
+			unhealthy = append(unhealthy, t.spec.Name)
+		}
+	}
+	var errs []string
+	if len(failed) > 0 {
+		errs = append(errs, nameList(failed)+": build failed")
+	}
+	if len(unhealthy) > 0 {
+		errs = append(errs, nameList(unhealthy)+": health check failed")
+	}
+	switch {
+	case len(errs) > 0:
+		return statusReport{ansi.ProgramStateError, strings.Join(errs, "; ")}
+	case len(building) > 3:
+		return statusReport{ansi.ProgramStateWorking, fmt.Sprintf("Building %d targets", len(building))}
+	case len(building) > 0:
+		return statusReport{ansi.ProgramStateWorking, "Building " + strings.Join(building, ", ")}
+	}
+	return reportIdle
+}
+
+// nameList names up to three targets, then counts the rest.
+func nameList(names []string) string {
+	if len(names) <= 3 {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:2], ", "), len(names)-2)
+}
+
 // idFor is the record's id, computed once per target and key.
 func (s *programStatus) idFor(k statusKey) string {
 	if rec, ok := s.active[k]; ok {
@@ -182,12 +241,14 @@ func (s *programStatus) idFor(k statusKey) string {
 	return fmt.Sprintf("rerun/%s/%x/%s", s.run, hash[:12], k.topic)
 }
 
-// close clears this run's subtree to w, on quit. The renderer is gone by then,
-// so w is the terminal itself.
+// close clears every record in the pane to w, on quit: the summary has no id,
+// so it cannot be cleared alone, and Rex keeps a record after its program
+// exits. The renderer is gone by then, so w is the terminal itself.
 func (s *programStatus) close(w io.Writer) {
-	if s != nil && len(s.active) > 0 {
-		io.WriteString(w, ansi.ClearProgramStatusID("rerun/"+s.run))
+	if s != nil && !s.closed {
+		io.WriteString(w, ansi.ClearProgramStatus)
 		clear(s.active)
+		s.closed = true
 	}
 }
 
