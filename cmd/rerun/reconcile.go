@@ -356,7 +356,7 @@ func (g *targetGroup) nudgeReload() {
 func (g *targetGroup) adopt(cfg *Config) {
 	g.sink.emit(event{kind: evConfigOK})
 	for _, n := range cfg.Notices {
-		g.sink.emit(event{kind: evNotice, line: "── " + oneLine(n) + " ──"})
+		g.sink.emit(noticeEvent(n))
 	}
 	g.mu.Lock()
 	g.missing = cfg.Missing

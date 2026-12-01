@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,23 +12,37 @@ import (
 	"time"
 )
 
-func TestDetectStatusTarget(t *testing.T) {
+func TestNewStatusSink(t *testing.T) {
+	type kind string
+	kindOf := func(s statusSink) kind {
+		switch s.(type) {
+		case noStatus:
+			return "off"
+		case *programStatus:
+			return "osc"
+		case *herdrReporter:
+			return "herdr"
+		}
+		return "unknown"
+	}
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
-		want statusTarget
+		want kind
 	}{
-		{"plain terminal", nil, statusOSC},
-		{"opt out", map[string]string{"RERUN_PROGRAM_STATUS": "0"}, statusOff},
-		{"opt out beats herdr", map[string]string{"RERUN_PROGRAM_STATUS": "0", "HERDR_PANE_ID": "p1"}, statusOff},
-		{"other values keep it on", map[string]string{"RERUN_PROGRAM_STATUS": "false"}, statusOSC},
-		{"herdr 0.9.5", map[string]string{"HERDR_PANE_ID": "p1"}, statusHerdrLegacy},
-		{"herdr-core", map[string]string{"HC_TERMINAL_ID": "t1", "HC_SESSION": "work"}, statusOSC},
-		{"herdr-core inside a herdr pane", map[string]string{"HERDR_PANE_ID": "p1", "HC_TERMINAL_ID": "t1"}, statusOSC},
+		{"plain terminal", nil, "osc"},
+		{"opt out", map[string]string{"RERUN_PROGRAM_STATUS": "0"}, "off"},
+		{"opt out beats herdr", map[string]string{"RERUN_PROGRAM_STATUS": "0", "HERDR_PANE_ID": "p1"}, "off"},
+		{"other values keep it on", map[string]string{"RERUN_PROGRAM_STATUS": "false"}, "osc"},
+		{"herdr 0.9.5", map[string]string{"HERDR_PANE_ID": "p1"}, "herdr"},
+		{"herdr-core", map[string]string{"HC_TERMINAL_ID": "t1", "HC_SESSION": "work"}, "osc"},
+		{"herdr-core inside a herdr pane", map[string]string{"HERDR_PANE_ID": "p1", "HC_TERMINAL_ID": "t1"}, "osc"},
 	} {
-		if got := detectStatusTarget(func(k string) string { return tc.env[k] }); got != tc.want {
-			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		s := newStatusSink(func(k string) string { return tc.env[k] }, io.Discard, func(string) {})
+		if got := kindOf(s); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
 		}
+		s.close() // a herdr reporter that never reported releases nothing
 	}
 }
 
@@ -92,7 +107,6 @@ func TestHerdrReporterReportsAndReleases(t *testing.T) {
 	f.wait(t, 1)
 	h.report(reportIdle)
 	f.wait(t, 1)
-	h.close()
 	h.close()
 	calls := f.snapshot()
 	if len(calls) != 4 {
@@ -174,19 +188,20 @@ func TestHerdrReporterNoReleaseWithoutReport(t *testing.T) {
 	if calls := f.snapshot(); len(calls) != 0 {
 		t.Fatalf("released a pane it never reported: %q", calls)
 	}
-	var nilReporter *herdrReporter
-	nilReporter.report(reportIdle)
-	nilReporter.close()
 }
 
 func TestSyncStatusFeedsHerdr(t *testing.T) {
 	f := newFakeHerdr()
 	m := newTestModel(t, target("api"))
-	m.herdr = newHerdrReporter("p1", f.run, nil)
-	t.Cleanup(m.herdr.close)
+	h := newHerdrReporter("p1", f.run, nil)
+	t.Cleanup(h.close)
+	m.statusSink = h
 	m.applyEvent(event{kind: evBuildStarted, target: "api"})
-	if cmd := m.syncStatus(); cmd != nil {
+	if cmd := m.statusSink.sync(m.targets); cmd != nil {
 		t.Fatal("herdr mode queued OSC records")
+	}
+	if got := m.View().ProgramStatus; got != nil {
+		t.Fatalf("herdr mode put %+v on the view", got)
 	}
 	f.wait(t, 1)
 	if c := f.snapshot()[0]; flag(c, "--state") != "working" || flag(c, "--message") != "Building api" {

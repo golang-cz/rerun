@@ -32,21 +32,10 @@ func runTUI(targets []Target, cfg *Config, signals <-chan os.Signal) int {
 	defer tty.restore()
 
 	model := newConfigTUI(targets, cfg)
-	switch detectStatusTarget(os.Getenv) {
-	case statusOSC:
-		// Records go out through the renderer while it runs; the last clear
-		// goes straight to the terminal once it has let go.
-		model.programStatus = newProgramStatus()
-		defer model.programStatus.close(os.Stdout)
-	case statusHerdrLegacy:
-		events, _ := model.group.sink.(tuiSink)
-		model.herdr = newHerdrReporter(os.Getenv("HERDR_PANE_ID"), runHerdr, func(err error) {
-			events.notice("herdr status off: " + err.Error())
-		})
-		defer model.herdr.close()
-	}
+	model.statusSink = newStatusSink(os.Getenv, os.Stdout, model.sink.notice)
+	defer model.statusSink.close()
 	for _, n := range cfg.Notices {
-		model.group.sink.emit(event{kind: evNotice, line: "── " + oneLine(n) + " ──"})
+		model.sink.emit(noticeEvent(n))
 	}
 	model.group.start()
 
@@ -200,9 +189,11 @@ type tuiTarget struct {
 // tuiModel is the whole screen: the target list on the left, the stream on
 // the right.
 type tuiModel struct {
-	group         *targetGroup
-	programStatus *programStatus
-	herdr         *herdrReporter
+	group *targetGroup
+	// statusSink is where the rows' build and health go, besides the screen.
+	statusSink statusSink
+	// sink is the send side of events, for notices from outside the runners.
+	sink tuiSink
 	// missing is the optional imports whose file is absent, drawn after the list.
 	missing []missingImport
 	events  <-chan event
@@ -464,17 +455,25 @@ func (s tuiSink) emit(ev event) { s <- ev }
 // than blocking once the TUI no longer reads.
 func (s tuiSink) notice(line string) {
 	select {
-	case s <- event{kind: evNotice, line: "── " + oneLine(line) + " ──"}:
+	case s <- noticeEvent(line):
 	default:
 	}
 }
 
+// noticeEvent is line as a framed notice in the stream.
+func noticeEvent(line string) event {
+	return event{kind: evNotice, line: "── " + oneLine(line) + " ──"}
+}
+
 func newTUI(targets []Target) *tuiModel {
 	events := make(chan event, 4096)
-	group := newTargetGroup(targets, tuiSink(events), "")
+	sink := tuiSink(events)
+	group := newTargetGroup(targets, sink, "")
 
 	m := &tuiModel{
 		group:      group,
+		statusSink: noStatus{},
+		sink:       sink,
 		events:     events,
 		stop:       make(chan struct{}),
 		version:    version,
