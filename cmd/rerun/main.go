@@ -47,7 +47,7 @@ Flags:
   -cooldown <dur>   minimum time between restarts (default 0s)
   -grace <dur>      time between SIGTERM and SIGKILL (default 5s)
   -no-gitignore     do not filter watched files through .gitignore
-  -migrate          rewrite target open: keys to link: in rerun.yml and its imports
+  -migrate          rename old keys (target open: to link:, links link: to url:) in rerun.yml and its imports
   -h, -help         show this help
   -v, -version, --version show version
 

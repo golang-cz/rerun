@@ -75,6 +75,10 @@ type Target struct {
 	Health string
 	// Link is the `link:` value: a URL the system opens, or a shell command `o` runs.
 	Link string
+	// LinkDesc is the long-form link's desc:, shown on its `o` row ahead of Desc.
+	LinkDesc string
+	// LinkAutoOpen opens Link once per run, the first time the target is up.
+	LinkAutoOpen bool
 	// Columns are the effective columns: the target's own, else its schema's.
 	Columns []Column
 	// ownColumns is set when the target writes its own `columns:` instead of inheriting.
@@ -601,10 +605,18 @@ const linksKey = "links"
 
 // Link is one top-level `links:` entry; dir is the root rerun.yml's directory, where a command runs.
 type Link struct {
-	Name  string
-	Value string
-	Desc  string
-	Dir   string
+	Name     string
+	Value    string
+	Desc     string
+	Dir      string
+	AutoOpen bool
+}
+
+// linkSpec is a parsed link value: its URL or command, its desc:, and its autoopen: flag.
+type linkSpec struct {
+	URL      string
+	Desc     string
+	AutoOpen bool
 }
 
 // parseLinks reads the root file's `links:` mapping in source order, so the `o` modal lists them as written.
@@ -628,69 +640,84 @@ func parseLinks(src *configSource, root *yaml.Node, dir string) ([]Link, error) 
 			return nil, src.at(key, len(name), fmt.Sprintf("links: duplicate link %q", name))
 		}
 		seen[name] = true
-		link, desc, err := linkEntry(src, name, key, value)
+		spec, err := linkEntry(src, fmt.Sprintf("links: link %q", name), key, value)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Link{Name: name, Value: link, Desc: desc, Dir: dir})
+		out = append(out, Link{Name: name, Value: spec.URL, Desc: spec.Desc, Dir: dir, AutoOpen: spec.AutoOpen})
 	}
 	return out, nil
 }
 
-// linkEntry reads a links: value, a string or a mapping with link: and an optional desc:.
-func linkEntry(src *configSource, name string, nameNode, node *yaml.Node) (link, desc string, err error) {
+// linkEntry reads a link value, a string or a mapping with url:, autoopen:, and desc:. prefix names the link in errors.
+func linkEntry(src *configSource, prefix string, nameNode, node *yaml.Node) (linkSpec, error) {
 	switch {
 	case node.Kind == yaml.MappingNode:
-		return linkMapping(src, name, nameNode, node)
+		return linkMapping(src, prefix, nameNode, node)
 	case node.Kind == yaml.ScalarNode && node.Tag == "!!str":
 		if strings.TrimSpace(node.Value) == "" {
-			return "", "", src.at(node, nodeSpan(node), fmt.Sprintf("links: link %q: value is empty", name))
+			return linkSpec{}, src.at(node, nodeSpan(node), prefix+": value is empty")
 		}
-		return strings.TrimSpace(node.Value), "", nil
+		return linkSpec{URL: strings.TrimSpace(node.Value)}, nil
 	default:
-		return "", "", src.at(node, nodeSpan(node), fmt.Sprintf("links: link %q: expected a string or a mapping, got %s", name, yamlType(node)))
+		return linkSpec{}, src.at(node, nodeSpan(node), fmt.Sprintf("%s: expected a string or a mapping, got %s", prefix, yamlType(node)))
 	}
 }
 
-// linkMapping reads the long form: link: is required, desc: is optional, and a null value means unset.
-func linkMapping(src *configSource, name string, nameNode, node *yaml.Node) (link, desc string, err error) {
-	var linkNode *yaml.Node
+// linkMapping reads the long form: url: is required, autoopen: and desc: are optional, and a null value means unset.
+// The old link: key is rejected here, so a file that still has it is pointed at rerun -migrate.
+func linkMapping(src *configSource, prefix string, nameNode, node *yaml.Node) (linkSpec, error) {
+	var spec linkSpec
+	var urlNode *yaml.Node
 	seen := make(map[string]bool)
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		key, value := deref(node.Content[i]), deref(node.Content[i+1])
 		if key.Kind != yaml.ScalarNode {
-			return "", "", src.at(key, nodeSpan(key), fmt.Sprintf("links: link %q: keys must be strings", name))
+			return linkSpec{}, src.at(key, nodeSpan(key), prefix+": keys must be strings")
 		}
-		if key.Value != "link" && key.Value != "desc" {
-			return "", "", src.at(key, nodeSpan(key), fmt.Sprintf("links: link %q: unknown key %q, expected link: or desc:", name, key.Value))
+		switch key.Value {
+		case "link":
+			return linkSpec{}, src.at(key, nodeSpan(key), prefix+": link: was renamed to url: (run rerun -migrate)")
+		case "url", "autoopen", "desc":
+		default:
+			return linkSpec{}, src.at(key, nodeSpan(key), fmt.Sprintf("%s: unknown key %q, expected url:, autoopen: or desc:", prefix, key.Value))
 		}
 		if seen[key.Value] {
-			return "", "", src.at(key, nodeSpan(key), fmt.Sprintf("links: link %q: duplicate key %q", name, key.Value))
+			return linkSpec{}, src.at(key, nodeSpan(key), fmt.Sprintf("%s: duplicate key %q", prefix, key.Value))
 		}
 		seen[key.Value] = true
-		if key.Value == "link" {
-			linkNode = value
+		if key.Value == "url" {
+			urlNode = value
 		}
 		if isNullNode(value) {
 			continue
 		}
+		if key.Value == "autoopen" {
+			if value.Kind != yaml.ScalarNode || value.Tag != "!!bool" {
+				return linkSpec{}, src.at(value, nodeSpan(value), fmt.Sprintf("%s: autoopen: expected true or false, got %s", prefix, yamlType(value)))
+			}
+			if err := value.Decode(&spec.AutoOpen); err != nil {
+				return linkSpec{}, src.at(value, nodeSpan(value), fmt.Sprintf("%s: autoopen: %v", prefix, err))
+			}
+			continue
+		}
 		if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
-			return "", "", src.at(value, nodeSpan(value), fmt.Sprintf("links: link %q: %s: expected a string, got %s", name, key.Value, yamlType(value)))
+			return linkSpec{}, src.at(value, nodeSpan(value), fmt.Sprintf("%s: %s: expected a string, got %s", prefix, key.Value, yamlType(value)))
 		}
 		if key.Value == "desc" {
-			desc = value.Value
+			spec.Desc = value.Value
 		} else {
-			link = value.Value
+			spec.URL = value.Value
 		}
 	}
-	if linkNode == nil {
-		return "", "", src.at(nameNode, nodeSpan(nameNode), fmt.Sprintf("links: link %q: missing link:", name))
+	if urlNode == nil {
+		return linkSpec{}, src.at(nameNode, nodeSpan(nameNode), prefix+": missing url:")
 	}
-	link = strings.TrimSpace(link)
-	if link == "" {
-		return "", "", src.at(linkNode, nodeSpan(linkNode), fmt.Sprintf("links: link %q: link: is empty", name))
+	spec.URL = strings.TrimSpace(spec.URL)
+	if spec.URL == "" {
+		return linkSpec{}, src.at(urlNode, nodeSpan(urlNode), prefix+": url: is empty")
 	}
-	return link, desc, nil
+	return spec, nil
 }
 
 func isNullNode(node *yaml.Node) bool {
@@ -1000,11 +1027,19 @@ func parseTarget(src *configSource, name string, keyNode, node *yaml.Node, schem
 			}
 
 		case "link":
-			s, err := scalarField(src, name, field, value)
-			if err != nil {
-				return Target{}, err
+			if value.Kind == yaml.MappingNode {
+				spec, err := linkMapping(src, fmt.Sprintf("target %q: link", name), key, value)
+				if err != nil {
+					return Target{}, err
+				}
+				target.Link, target.LinkDesc, target.LinkAutoOpen = spec.URL, spec.Desc, spec.AutoOpen
+			} else {
+				s, err := scalarField(src, name, field, value)
+				if err != nil {
+					return Target{}, err
+				}
+				target.Link = s
 			}
-			target.Link = s
 
 		case "open":
 			return Target{}, src.at(key, len(field), fmt.Sprintf("target %q: field %q was renamed to %q (run rerun -migrate)", name, "open", "link"))

@@ -104,7 +104,10 @@ func (m *tuiModel) finderLinkCandidates() []finderItem {
 		if make {
 			name = finderMakeLabel(name)
 		}
-		desc := finderDesc(tg.spec.Desc)
+		desc := finderDesc(tg.spec.LinkDesc)
+		if desc == "" {
+			desc = finderDesc(tg.spec.Desc)
+		}
 		if desc == "" {
 			desc = finderDesc(link)
 		}

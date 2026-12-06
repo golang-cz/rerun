@@ -77,7 +77,7 @@ func waitForEvents(ch <-chan event, stop <-chan struct{}) tea.Cmd {
 
 func (m *tuiModel) Init() tea.Cmd {
 	// The background query is a msg, so the runtime reads the reply while the TUI runs.
-	return tea.Batch(tickCmd(), waitForEvents(m.events, m.stop), tea.RequestBackgroundColor)
+	return tea.Batch(tickCmd(), waitForEvents(m.events, m.stop), tea.RequestBackgroundColor, m.autoOpenLinks())
 }
 
 func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {

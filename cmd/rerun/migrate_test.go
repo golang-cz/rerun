@@ -133,7 +133,7 @@ func TestMigrateKeyColumnCountsRunes(t *testing.T) {
 func TestRenameKeyTextRejectsAValue(t *testing.T) {
 	lines := []string{"    d: \"open\"\n"}
 	value := &yaml.Node{Kind: yaml.ScalarNode, Value: "open", Line: 1, Column: 8}
-	if err := renameKeyText(lines, value); err == nil {
+	if err := renameKeyText(lines, value, "open", "link"); err == nil {
 		t.Fatal("renameKeyText on a value = nil, want an error")
 	}
 	if lines[0] != "    d: \"open\"\n" {

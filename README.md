@@ -144,6 +144,7 @@ Flags override the matching fields of `rerun.yml` targets, e.g. `rerun api -dela
 `-migrate` rewrites the nearest `rerun.yml` in place, renaming each target's `open:` to
 `link:`. Comments and the rest of the file keep their bytes. It prints one line per
 renamed target, or says there is nothing to rename. Imported files are not rewritten.
+It also renames a `links:` entry's `link:` key to `url:`.
 
 **Deprecated:** `-watch`, `-ignore` and `-run` still work in this major version.
 Prefer `--on`, `--except` and `--`.
@@ -321,15 +322,44 @@ A link can also take the long form, with a `desc:` shown beside it:
 ```yaml
 links:
   Docs:
-    link: https://example.com/docs
+    url: https://example.com/docs
     desc: Product docs and the API reference
+```
+
+Add `autoopen: true` to open the link on its own, once per run:
+
+```yaml
+links:
+  Logs:
+    url: http://localhost:9428
+    autoopen: true              # opens when rerun starts
+    desc: VictoriaLogs UI
+```
+
+A target's `link:` takes the same mapping, and the short string form still works:
+
+```yaml
+targets:
+  web:
+    run: pnpm dev
+    health: http://localhost:3000
+    link:
+      url: http://localhost:3000
+      autoopen: true            # opens once, when the first health check passes
+      desc: Admin UI            # shown on this row in o; falls back to the target's desc:
 ```
 
 - A value that starts with a URL scheme opens in the browser. Anything else runs as a
   shell command in the root file's directory.
 - `o` lists the `links:` in file order, then each target's `link:`. Type to filter.
-- Names must be unique. A value is a string, or a mapping with `link:` and an optional `desc:`.
-- A link can also be a mapping with `link:` and an optional `desc:`. `o` shows the desc and searches it. A target's `link:` row shows its `desc:` too.
+- Names must be unique. A value is a string, or a mapping with `url:` and optional `autoopen:` and `desc:`.
+- A link can also be a mapping with `url:` and an optional `desc:`. `o` shows the desc and searches it. A target's `link:` row shows its `desc:` too.
+- The old `link:` key inside a `links:` entry is an error. Run `rerun -migrate` to rename it to `url:`.
+- `autoopen: true` opens the link once per rerun process, with the same opener as `o`.
+- A top-level link opens as rerun starts.
+- A target's link opens the first time the target is up: its first passing `health:` check, or its first start when it has no `health:`. A build, if any, runs first.
+- Rebuilds, restarts, crashes, stop and start, and ctrl+r do not open it again.
+- A target with `start:` opens when you first run it and it comes up.
 - Imported files do not contribute links. rerun notes it and ignores their `links:`.
 
 ## Imports

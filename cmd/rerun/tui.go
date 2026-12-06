@@ -403,6 +403,8 @@ type tuiModel struct {
 	queries map[string]string
 	// links are the config's top-level links, listed first by the o modal.
 	links []Link
+	// autoOpened names the targets whose autoopen link already opened, so a restart never reopens it.
+	autoOpened map[string]bool
 	// draft is the open input's live-compiled pills; queryErr is its parse error.
 	draft    pillSet
 	draftOn  bool
@@ -744,6 +746,30 @@ func (m *tuiModel) openTarget(i int) tea.Cmd {
 		return nil
 	}
 	return m.openValue(t.spec.Link, t.spec.Dir)
+}
+
+// autoOpenTarget opens target i's autoopen link once per run, the first time the target comes up.
+func (m *tuiModel) autoOpenTarget(i int) tea.Cmd {
+	t := m.targets[i]
+	if !t.spec.LinkAutoOpen || t.spec.Link == "" || m.autoOpened[t.spec.Name] {
+		return nil
+	}
+	if m.autoOpened == nil {
+		m.autoOpened = make(map[string]bool)
+	}
+	m.autoOpened[t.spec.Name] = true
+	return m.openValue(t.spec.Link, t.spec.Dir)
+}
+
+// autoOpenLinks opens each top-level link marked autoopen: as rerun starts.
+func (m *tuiModel) autoOpenLinks() tea.Cmd {
+	var cmds []tea.Cmd
+	for _, l := range m.links {
+		if l.AutoOpen {
+			cmds = append(cmds, m.openValue(l.Value, l.Dir))
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 // openValue opens a URL in the browser, or runs a command in dir; ctrl+o and the o modal both use it.
@@ -1159,6 +1185,10 @@ func (m *tuiModel) applyEvent(ev event) tea.Cmd {
 			rr.healthy = ev.dur
 			m.refreshRule(rr)
 		}
+		// The first passing probe is when a target with health: counts as up.
+		if ev.health == healthHealthy {
+			return m.autoOpenTarget(i)
+		}
 
 	case evStarted:
 		// Only a core resume starts a run during a pause, so a start ends the loop.
@@ -1187,6 +1217,10 @@ func (m *tuiModel) applyEvent(ev event) tea.Cmd {
 		}
 		if t.restartBatch != 0 {
 			m.feedRestart(t, eventTime(ev, m.now))
+		}
+		// Without health:, the start is when the target counts as up.
+		if t.spec.Health == "" {
+			return m.autoOpenTarget(i)
 		}
 
 	case evExited:

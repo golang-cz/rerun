@@ -14,9 +14,10 @@ type migration struct {
 	path    string
 	data    []byte
 	targets []string
+	links   []string
 }
 
-// runMigrate rewrites open: to link: in rerun.yml and every rerun file it imports.
+// runMigrate rewrites open: to link: in targets and link: to url: in links, in rerun.yml and every rerun file it imports.
 func runMigrate() int {
 	path, err := findConfig(".")
 	if err != nil {
@@ -29,7 +30,7 @@ func runMigrate() int {
 		return 1
 	}
 	if len(plans) == 0 {
-		fmt.Fprintf(os.Stdout, "rerun: no open: keys to rename in %s or its imports\n", path)
+		fmt.Fprintf(os.Stdout, "rerun: no open: or link: keys to rename in %s or its imports\n", path)
 		return 0
 	}
 	if err := applyMigration(plans); err != nil {
@@ -37,7 +38,12 @@ func runMigrate() int {
 		return 1
 	}
 	for _, p := range plans {
-		fmt.Fprintf(os.Stdout, "rerun: %s: open: is now link: in targets %s\n", p.path, quoteNames(p.targets))
+		if len(p.targets) > 0 {
+			fmt.Fprintf(os.Stdout, "rerun: %s: open: is now link: in targets %s\n", p.path, quoteNames(p.targets))
+		}
+		if len(p.links) > 0 {
+			fmt.Fprintf(os.Stdout, "rerun: %s: link: is now url: in links %s\n", p.path, quoteNames(p.links))
+		}
 	}
 	return 0
 }
@@ -122,7 +128,7 @@ func migrationFiles(root string) ([]string, error) {
 	return files, nil
 }
 
-// planFile rewrites open: keys in one file's targets, and reports false when it has none to rename.
+// planFile rewrites open: keys in one file's targets and link: keys in its links:, and reports false when it has none to rename.
 func planFile(path string) (migration, bool, error) {
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -140,13 +146,32 @@ func planFile(path string) (migration, bool, error) {
 	if top == nil {
 		return migration{}, false, nil
 	}
-	block := mappingValue(top, targetsKey)
-	if block == nil || block.Kind != yaml.MappingNode {
-		return migration{}, false, nil
-	}
 
 	// Only the key text changes, so comments and every other byte stay as written.
 	lines := strings.SplitAfter(string(data), "\n")
+	targets, err := renameTargetOpenKeys(real, lines, mappingValue(top, targetsKey))
+	if err != nil {
+		return migration{}, false, err
+	}
+	links, err := renameLinkLinkKeys(real, lines, mappingValue(top, linksKey))
+	if err != nil {
+		return migration{}, false, err
+	}
+	if len(targets) == 0 && len(links) == 0 {
+		return migration{}, false, nil
+	}
+	out := []byte(strings.Join(lines, ""))
+	if _, _, err := parseConfigBytes(real, out); err != nil {
+		return migration{}, false, fmt.Errorf("%s: rewritten file does not parse, nothing written: %w", real, err)
+	}
+	return migration{path: real, data: out, targets: targets, links: links}, true, nil
+}
+
+// renameTargetOpenKeys renames each target's open: key to link: and returns the target names it changed.
+func renameTargetOpenKeys(real string, lines []string, block *yaml.Node) ([]string, error) {
+	if block == nil || block.Kind != yaml.MappingNode {
+		return nil, nil
+	}
 	var renamed []string
 	visited := make(map[*yaml.Node]bool)
 	for i := 0; i+1 < len(block.Content); i += 2 {
@@ -162,24 +187,56 @@ func planFile(path string) (migration, bool, error) {
 			continue
 		}
 		if hasLink {
-			return migration{}, false, fmt.Errorf("%s: target %q has both open: and link:; delete open:", real, name)
+			return nil, fmt.Errorf("%s: target %q has both open: and link:; delete open:", real, name)
 		}
 		if openVal.Kind != yaml.ScalarNode || openVal.Tag != "!!str" {
-			return migration{}, false, fmt.Errorf("%s: target %q: open: must be a string", real, name)
+			return nil, fmt.Errorf("%s: target %q: open: must be a string", real, name)
 		}
-		if err := renameKeyText(lines, openKey); err != nil {
-			return migration{}, false, fmt.Errorf("%s: target %q: %w", real, name, err)
+		if err := renameKeyText(lines, openKey, "open", "link"); err != nil {
+			return nil, fmt.Errorf("%s: target %q: %w", real, name, err)
 		}
 		renamed = append(renamed, name)
 	}
-	if len(renamed) == 0 {
-		return migration{}, false, nil
+	return renamed, nil
+}
+
+// renameLinkLinkKeys renames each long-form link's link: key to url: and returns the link names it changed.
+func renameLinkLinkKeys(real string, lines []string, block *yaml.Node) ([]string, error) {
+	if block == nil || block.Kind != yaml.MappingNode {
+		return nil, nil
 	}
-	out := []byte(strings.Join(lines, ""))
-	if _, _, err := parseConfigBytes(real, out); err != nil {
-		return migration{}, false, fmt.Errorf("%s: rewritten file does not parse, nothing written: %w", real, err)
+	var renamed []string
+	visited := make(map[*yaml.Node]bool)
+	for i := 0; i+1 < len(block.Content); i += 2 {
+		name := deref(block.Content[i]).Value
+		entry := deref(block.Content[i+1])
+		if entry.Kind != yaml.MappingNode || visited[entry] {
+			continue
+		}
+		visited[entry] = true
+		linkKey := scalarKey(entry, "link")
+		if linkKey == nil {
+			continue
+		}
+		if scalarKey(entry, "url") != nil {
+			return nil, fmt.Errorf("%s: link %q has both link: and url:, so delete the link: key", real, name)
+		}
+		if err := renameKeyText(lines, linkKey, "link", "url"); err != nil {
+			return nil, fmt.Errorf("%s: link %q: %w", real, name, err)
+		}
+		renamed = append(renamed, name)
 	}
-	return migration{path: real, data: out, targets: renamed}, true, nil
+	return renamed, nil
+}
+
+// scalarKey returns the key node named key in a mapping, or nil when the mapping has none.
+func scalarKey(mapping *yaml.Node, key string) *yaml.Node {
+	for j := 0; j+1 < len(mapping.Content); j += 2 {
+		if k := mapping.Content[j]; k.Kind == yaml.ScalarNode && k.Value == key {
+			return k
+		}
+	}
+	return nil
 }
 
 // targetOpenKey finds a target's open: key and its value, and whether the target also has link:.
@@ -215,20 +272,20 @@ func documentMapping(doc *yaml.Node) *yaml.Node {
 	return root
 }
 
-// renameKeyText swaps the key's text on its line, keeping any quotes around it.
-func renameKeyText(lines []string, key *yaml.Node) error {
+// renameKeyText swaps the key's text from one name to another on its line, keeping any quotes around it.
+func renameKeyText(lines []string, key *yaml.Node, from, to string) error {
 	if key.Line < 1 || key.Line > len(lines) || key.Column < 1 {
-		return fmt.Errorf("line %d: open: key not found", key.Line)
+		return fmt.Errorf("line %d: %s: key not found", key.Line, from)
 	}
 	// yaml.v3 columns count runes, so the line is indexed by rune, not byte.
 	line := []rune(lines[key.Line-1])
 	at := key.Column - 1
 	if at >= len(line) {
-		return fmt.Errorf("line %d: open: key not found", key.Line)
+		return fmt.Errorf("line %d: %s: key not found", key.Line, from)
 	}
 	rest := string(line[at:])
 	for _, q := range []string{"", `"`, "'"} {
-		prefix := q + "open" + q
+		prefix := q + from + q
 		if !strings.HasPrefix(rest, prefix) {
 			continue
 		}
@@ -236,10 +293,10 @@ func renameKeyText(lines []string, key *yaml.Node) error {
 		if !strings.HasPrefix(strings.TrimLeft(tail, " "), ":") {
 			break
 		}
-		lines[key.Line-1] = string(line[:at]) + q + "link" + q + tail
+		lines[key.Line-1] = string(line[:at]) + q + to + q + tail
 		return nil
 	}
-	return fmt.Errorf("line %d: open: key not found", key.Line)
+	return fmt.Errorf("line %d: %s: key not found", key.Line, from)
 }
 
 // quoteNames formats target names for a log line.
