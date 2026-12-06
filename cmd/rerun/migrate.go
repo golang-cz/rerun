@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -205,7 +206,11 @@ func renameLinkLinkKeys(real string, lines []string, block *yaml.Node) ([]string
 	if block == nil || block.Kind != yaml.MappingNode {
 		return nil, nil
 	}
-	var renamed []string
+	type found struct {
+		name string
+		key  *yaml.Node
+	}
+	var links []found
 	visited := make(map[*yaml.Node]bool)
 	for i := 0; i+1 < len(block.Content); i += 2 {
 		name := deref(block.Content[i]).Value
@@ -221,10 +226,24 @@ func renameLinkLinkKeys(real string, lines []string, block *yaml.Node) ([]string
 		if scalarKey(entry, "url") != nil {
 			return nil, fmt.Errorf("%s: link %q has both link: and url:, so delete the link: key", real, name)
 		}
-		if err := renameKeyText(lines, linkKey, "link", "url"); err != nil {
-			return nil, fmt.Errorf("%s: link %q: %w", real, name, err)
+		links = append(links, found{name, linkKey})
+	}
+	// Rename right to left, so a rename never shifts a key that is still to come on its line.
+	byPos := slices.Clone(links)
+	slices.SortStableFunc(byPos, func(a, b found) int {
+		if a.key.Line != b.key.Line {
+			return b.key.Line - a.key.Line
 		}
-		renamed = append(renamed, name)
+		return b.key.Column - a.key.Column
+	})
+	for _, l := range byPos {
+		if err := renameKeyText(lines, l.key, "link", "url"); err != nil {
+			return nil, fmt.Errorf("%s: link %q: %w", real, l.name, err)
+		}
+	}
+	var renamed []string
+	for _, l := range links {
+		renamed = append(renamed, l.name)
 	}
 	return renamed, nil
 }

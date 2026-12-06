@@ -143,7 +143,7 @@ Flags override the matching fields of `rerun.yml` targets, e.g. `rerun api -dela
 
 `-migrate` rewrites the nearest `rerun.yml` in place, renaming each target's `open:` to
 `link:`. Comments and the rest of the file keep their bytes. It prints one line per
-renamed target, or says there is nothing to rename. Imported files are not rewritten.
+renamed target, or says there is nothing to rename.
 It also renames a `links:` entry's `link:` key to `url:`.
 
 **Deprecated:** `-watch`, `-ignore` and `-run` still work in this major version.

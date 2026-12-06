@@ -1185,8 +1185,8 @@ func (m *tuiModel) applyEvent(ev event) tea.Cmd {
 			rr.healthy = ev.dur
 			m.refreshRule(rr)
 		}
-		// The first passing probe is when a target with health: counts as up.
-		if ev.health == healthHealthy {
+		// A probe counts only for the live run, so one from before a start cannot use up the open.
+		if ev.health == healthHealthy && t.runStarted && ev.runAt.Equal(t.lastStart) {
 			return m.autoOpenTarget(i)
 		}
 

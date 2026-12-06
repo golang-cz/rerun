@@ -653,7 +653,7 @@ func parseLinks(src *configSource, root *yaml.Node, dir string) ([]Link, error) 
 func linkEntry(src *configSource, prefix string, nameNode, node *yaml.Node) (linkSpec, error) {
 	switch {
 	case node.Kind == yaml.MappingNode:
-		return linkMapping(src, prefix, nameNode, node)
+		return linkMapping(src, prefix, nameNode, node, " (run rerun -migrate)")
 	case node.Kind == yaml.ScalarNode && node.Tag == "!!str":
 		if strings.TrimSpace(node.Value) == "" {
 			return linkSpec{}, src.at(node, nodeSpan(node), prefix+": value is empty")
@@ -665,8 +665,8 @@ func linkEntry(src *configSource, prefix string, nameNode, node *yaml.Node) (lin
 }
 
 // linkMapping reads the long form: url: is required, autoopen: and desc: are optional, and a null value means unset.
-// The old link: key is rejected here, so a file that still has it is pointed at rerun -migrate.
-func linkMapping(src *configSource, prefix string, nameNode, node *yaml.Node) (linkSpec, error) {
+// The old link: key is rejected here; migrateHint is set only where rerun -migrate can rewrite the file.
+func linkMapping(src *configSource, prefix string, nameNode, node *yaml.Node, migrateHint string) (linkSpec, error) {
 	var spec linkSpec
 	var urlNode *yaml.Node
 	seen := make(map[string]bool)
@@ -677,7 +677,7 @@ func linkMapping(src *configSource, prefix string, nameNode, node *yaml.Node) (l
 		}
 		switch key.Value {
 		case "link":
-			return linkSpec{}, src.at(key, nodeSpan(key), prefix+": link: was renamed to url: (run rerun -migrate)")
+			return linkSpec{}, src.at(key, nodeSpan(key), prefix+": link: was renamed to url:"+migrateHint)
 		case "url", "autoopen", "desc":
 		default:
 			return linkSpec{}, src.at(key, nodeSpan(key), fmt.Sprintf("%s: unknown key %q, expected url:, autoopen: or desc:", prefix, key.Value))
@@ -1028,7 +1028,7 @@ func parseTarget(src *configSource, name string, keyNode, node *yaml.Node, schem
 
 		case "link":
 			if value.Kind == yaml.MappingNode {
-				spec, err := linkMapping(src, fmt.Sprintf("target %q: link", name), key, value)
+				spec, err := linkMapping(src, fmt.Sprintf("target %q: link", name), key, value, "")
 				if err != nil {
 					return Target{}, err
 				}
