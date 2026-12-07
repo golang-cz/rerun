@@ -238,10 +238,8 @@ type tuiModel struct {
 	feed    []feedBatch
 	feedSeq int
 
-	// version and buildTime are the ldflags stamp, rendered on the left
-	// column's bottom line; buildTime is empty in a dev binary.
-	version   string
-	buildTime string
+	// version is the ldflags stamp, rendered on the left column's bottom line.
+	version string
 	// solo is the soloed target index, or -1.
 	solo int
 
@@ -470,7 +468,6 @@ func newTUI(targets []Target) *tuiModel {
 		events:     events,
 		stop:       make(chan struct{}),
 		version:    version,
-		buildTime:  buildTime,
 		solo:       -1,
 		follow:     true,
 		now:        time.Now(),

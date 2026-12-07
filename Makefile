@@ -4,7 +4,7 @@ help:
 
 .PHONY: install
 install:
-	go install -ldflags "-X main.version=dev-$$(git rev-parse --short HEAD) -X main.buildTime=$$(date -u +%Y-%m-%dT%H:%M:%SZ)" ./cmd/rerun
+	go install -ldflags "-X main.version=$$(git log -1 --date=format:'%y.%-m.%-d' --format='v%ad-%h' --abbrev=7 HEAD)" ./cmd/rerun
 
 .PHONY: build
 build:

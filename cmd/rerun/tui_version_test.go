@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 )
 
 var ansiSGR = regexp.MustCompile("\x1b\\[[0-9;]*m")
@@ -13,22 +12,21 @@ var ansiSGR = regexp.MustCompile("\x1b\\[[0-9;]*m")
 func plainLine(s string) string { return ansiSGR.ReplaceAllString(s, "") }
 
 func TestVersionText(t *testing.T) {
-	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	cases := []struct {
-		name      string
-		version   string
-		buildTime string
-		want      string
+		name    string
+		version string
+		want    string
 	}{
-		{"release tag", "v1.2.3", "", "v1.2.3"},
-		{"dev build", "dev-abc1234", "2026-01-02T03:01:05Z", "dev-abc1234"},
-		{"unbuilt", "", "", "dev"},
-		{"bare dev", "dev", "", "dev"},
+		{"release tag", "v1.2.3", "v1.2.3"},
+		{"dev build", "dev-abc1234", "dev-abc1234"},
+		{"make install tag", "v26.11.27-7c18993", "v26.11.27-7c18993"},
+		{"unbuilt", "", "dev"},
+		{"bare dev", "dev", "dev"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newTestModel(t)
-			m.version, m.buildTime, m.now = tc.version, tc.buildTime, now
+			m.version = tc.version
 			if got := m.versionText(); got != tc.want {
 				t.Fatalf("versionText() = %q, want %q", got, tc.want)
 			}
@@ -121,73 +119,6 @@ func TestVersionRowShrinksTheListArea(t *testing.T) {
 	for _, tg := range targets {
 		if strings.Contains(bottom, tg.Name) {
 			t.Fatalf("version line %q shows target %q", bottom, tg.Name)
-		}
-	}
-}
-
-// With t on the version reads `version · age ago`; t off, or no usable buildTime, drops the age.
-func TestVersionRowShowsBuildAgeWithTimes(t *testing.T) {
-	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	const ver = "dev-abc1234"
-	cases := []struct {
-		name      string
-		times     bool
-		buildTime string
-		left      string
-	}{
-		{"times on", true, "2026-01-02T02:53:05Z", ver + " · 11m ago"},
-		{"times off", false, "2026-01-02T02:53:05Z", ver},
-		{"empty buildTime", true, "", ver},
-		{"bad buildTime", true, "yesterday", ver},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			m := newTestModel(t)
-			m.version, m.buildTime, m.now, m.showTimes = "dev-abc1234", tc.buildTime, now, tc.times
-			got := plainLine(m.versionCell(40))
-			want := tc.left + strings.Repeat(" ", 40-displayWidth(tc.left)-len("?help")) + "?help"
-			if got != want {
-				t.Fatalf("cell = %q, want %q", got, want)
-			}
-		})
-	}
-}
-
-// Narrow columns cut the version first, then the age; `?help` stays.
-func TestVersionRowTruncationOrder(t *testing.T) {
-	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	cases := []struct {
-		name  string
-		leftW int
-		left  string
-	}{
-		{"room for both", 30, "v9.9.9 · 11m ago"},
-		{"version cut", 21, "v9.… · 11m ago"},
-		{"version dropped", 17, "11m ago"},
-		{"age cut", 11, "11m …"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			m := newTestModel(t)
-			m.version, m.buildTime, m.now, m.showTimes = "v9.9.9", "2026-01-02T02:53:05Z", now, true
-			got := plainLine(m.versionCell(tc.leftW))
-			want := tc.left + strings.Repeat(" ", tc.leftW-displayWidth(tc.left)-len("?help")) + "?help"
-			if got != want {
-				t.Fatalf("cell = %q, want %q", got, want)
-			}
-		})
-	}
-}
-
-// With t on at a normal list width the age shows beside the version, and `?help` stays flush right.
-func TestVersionRowKeepsAgeAtNormalWidth(t *testing.T) {
-	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	m := newTestModel(t)
-	m.version, m.buildTime, m.now, m.showTimes = "dev-70aa7ff", "2026-01-02T02:53:05Z", now, true
-	for _, leftW := range []int{33, 29, 27} {
-		got := plainLine(m.versionCell(leftW))
-		if !strings.Contains(got, "11m ago") || !strings.HasSuffix(got, "?help") {
-			t.Errorf("versionCell(%d) = %q, want the age and `?help`", leftW, got)
 		}
 	}
 }

@@ -665,7 +665,7 @@ Any key other than `shift+↑` / `shift+↓` clears a selection.
 | `ctrl+k` or `g` | open the go-to finder |
 | `I` | open the import picker: choose which Makefile, compose and rerun files load |
 | `b` | hide or show the left list; hidden shows a `b list` cue, and `esc` brings it back |
-| `t` | show times in the left list: durations, the fs hint age and the build age |
+| `t` | show times in the left list: durations and the fs hint age |
 | `e` | open the fs events list (last 10 min) |
 | `o` | open a picker over every link: `links:` first, then each target's `link:` |
 | `ctrl+o` | open the target's `link:`; on a group header, say what it opens |

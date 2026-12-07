@@ -10,12 +10,8 @@ import (
 	"github.com/golang-cz/rerun"
 )
 
-// version and buildTime are stamped by ldflags. An unbuilt dev binary keeps
-// version = "dev" and an empty buildTime, so no age is shown.
-var (
-	version   = "dev"
-	buildTime string
-)
+// version is stamped by ldflags; an unbuilt binary keeps "dev".
+var version = "dev"
 
 const usage = `rerun - re-run a command on file system changes
 

@@ -638,26 +638,14 @@ func (m *tuiModel) scrollList(delta int) {
 }
 
 // versionCell draws the left column's bottom line: the version on the left and `?help` flush right.
-// With t on the build age follows the version; a narrow column cuts the version first, then the age. `?help` always stays.
+// A narrow column cuts the version; `?help` always stays flush right.
 func (m *tuiModel) versionCell(leftW int) string {
 	const cue = "?help"
 	if leftW <= displayWidth(cue) {
 		return m.styles.hint.Render(ellipsize(cue, leftW)) + strings.Repeat(" ", max(0, leftW-displayWidth(cue)))
 	}
 	avail := leftW - displayWidth(cue) - 1 // one blank cell keeps the cue off the version
-	version := m.versionText()
-	left := ellipsize(version, avail)
-	if age, ok := m.buildAgeText(); m.showTimes && ok {
-		const sep = " · "
-		switch room := avail - displayWidth(age) - len(sep); {
-		case room >= displayWidth(version):
-			left = version + sep + age
-		case room >= 2:
-			left = ellipsize(version, room) + sep + age
-		default:
-			left = ellipsize(age, avail)
-		}
-	}
+	left := ellipsize(m.versionText(), avail)
 	pad := max(0, leftW-displayWidth(left)-displayWidth(cue))
 	return m.styles.hint.Render(left + strings.Repeat(" ", pad) + cue)
 }
@@ -669,15 +657,6 @@ func (m *tuiModel) versionText() string {
 		return m.version
 	}
 	return "dev"
-}
-
-// buildAgeText is how long ago the binary was built, like `11m ago`; false when buildTime is empty or unparsable.
-func (m *tuiModel) buildAgeText() (string, bool) {
-	built, err := time.Parse(time.RFC3339, m.buildTime)
-	if err != nil {
-		return "", false
-	}
-	return fmtDur(m.now.Sub(built)) + " ago", true
 }
 
 // opGlyph is the fsnotify op as one glyph: created, written or renamed, and
