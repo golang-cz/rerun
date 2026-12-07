@@ -110,9 +110,7 @@ $ find . -name '*.go' | rerun -- go test ./...
 
 ```
 Config mode, reads rerun.yml:
-  rerun [<target>...]
-
-    <target>...          start only these (default: all); the TUI
+  rerun [<target>...]    start these targets (default: all); the TUI
                          still lists every target, space starts one
 
 Ad-hoc mode, no rerun.yml needed:
@@ -122,10 +120,10 @@ Ad-hoc mode, no rerun.yml needed:
     --except <path>...   files, folders or globs to skip
     -- <cmd>             the command to run; it restarts on every change
 
-  Example: rerun src docs --except '*.log' -- make test
+  Example: rerun src docs --except '*.log' -- go test ./...
 
 Paths can also be piped in, one per line:
-  git ls-files | rerun -- make test
+  git ls-files | rerun -- go test ./...
 ```
 
 - Everything after `--` is the command, passed through verbatim.
