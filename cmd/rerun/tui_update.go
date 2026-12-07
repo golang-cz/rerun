@@ -729,7 +729,7 @@ func (m *tuiModel) rightClick(x, y int) {
 		m.stopTargets(r.members)
 		return
 	}
-	if m.targets[r.target].state.up() {
+	if m.targets[r.target].state.stoppable() {
 		m.stopTarget(r.target)
 	}
 }

@@ -123,6 +123,12 @@ func (s procState) up() bool {
 	return s == stateRunning || s == stateStarting || s == stateBackoff
 }
 
+// stoppable reports whether `s` has something to stop: anything but off or already stopped.
+// Exited and waiting targets still run their watcher, so a stop must reach them too.
+func (s procState) stoppable() bool {
+	return s != stateOff && s != stateStopped
+}
+
 // initialState is the state a row is born with: off when the config does not
 // select it, and the start mode's own word until its first run.
 func initialState(spec Target) procState {

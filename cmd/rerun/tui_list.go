@@ -583,15 +583,15 @@ func (m *tuiModel) stopRow() {
 		m.stopTargets(r.members)
 		return
 	}
-	if m.targets[r.target].state.up() {
+	if m.targets[r.target].state.stoppable() {
 		m.stopTarget(r.target)
 	}
 }
 
-// stopTargets stops every member that is up, never starting a stopped one.
+// stopTargets stops every member that can be stopped, never starting a stopped one.
 func (m *tuiModel) stopTargets(members []int) {
 	for _, i := range members {
-		if m.targets[i].state.up() {
+		if m.targets[i].state.stoppable() {
 			m.stopTarget(i)
 		}
 	}
@@ -726,7 +726,12 @@ func (m *tuiModel) clearScope() {
 // toggleTargets is space on a header: stops the running members, else starts the ones rerun.yml auto-starts.
 func (m *tuiModel) toggleTargets(members []int) {
 	if m.anyRunning(members) {
-		m.stopTargets(members)
+		for _, i := range members {
+			// Idle watchers stay armed: the start half of this toggle never re-arms them.
+			if m.targets[i].state.up() {
+				m.stopTarget(i)
+			}
+		}
 		return
 	}
 	m.startTargets(members)

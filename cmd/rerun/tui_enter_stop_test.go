@@ -199,6 +199,40 @@ func TestSDoesNotStartAStoppedTarget(t *testing.T) {
 	noCtrlQueued(t, m, 0)
 }
 
+// s stops a target that exited or waits for a change, since its watcher still runs.
+func TestSStopsExitedAndOnChangeTargets(t *testing.T) {
+	for _, st := range []procState{stateExited, stateOnChange} {
+		m := newTestModel(t, target("api"))
+		m.targets[0].state = st
+		m.cursor = 0
+
+		press(m, "s")
+
+		if m.targets[0].state != stateStopped {
+			t.Fatalf("state %v: got %v, want stopped", st, m.targets[0].state)
+		}
+		if got := queuedCtrl(t, m.targets[0].runner); got != ctrlStop {
+			t.Fatalf("state %v: control = %v, want ctrlStop", st, got)
+		}
+	}
+}
+
+// s does nothing to a target that is off or already stopped.
+func TestSIgnoresOffAndStoppedTargets(t *testing.T) {
+	for _, st := range []procState{stateOff, stateStopped} {
+		m := newTestModel(t, target("api"))
+		m.targets[0].state = st
+		m.cursor = 0
+
+		press(m, "s")
+
+		if m.targets[0].state != st {
+			t.Fatalf("state = %v, want %v unchanged", m.targets[0].state, st)
+		}
+		noCtrlQueued(t, m, 0)
+	}
+}
+
 // s on a group header stops its running members and leaves the stopped ones alone.
 func TestSOnAGroupHeaderStopsRunningMembers(t *testing.T) {
 	m := newTestModel(t, schemaTarget("api", "backend"), schemaTarget("worker", "backend"))
