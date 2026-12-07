@@ -19,7 +19,7 @@ func TestWriteVersionIsBare(t *testing.T) {
 	}
 }
 
-func TestWriteUsageStartsWithModuleHeader(t *testing.T) {
+func TestWriteUsageEndsWithModuleFooter(t *testing.T) {
 	orig := version
 	t.Cleanup(func() { version = orig })
 	version = "v1.2.3"
@@ -27,11 +27,14 @@ func TestWriteUsageStartsWithModuleHeader(t *testing.T) {
 	var buf bytes.Buffer
 	writeUsage(&buf)
 
-	want := "github.com/golang-cz/rerun v1.2.3\n\n" + usage
-	if got := buf.String(); got != want {
-		t.Fatalf("writeUsage() = %q, want prefix %q", got, want)
+	got := buf.String()
+	if !strings.HasPrefix(got, "rerun - ") {
+		t.Fatalf("usage does not start with \"rerun - \": %q", got)
 	}
-	if !strings.HasPrefix(buf.String(), modulePath+" ") {
-		t.Fatalf("usage does not start with module header: %q", buf.String())
+	if !strings.HasSuffix(got, "\n\n"+modulePath+" v1.2.3\n") {
+		t.Fatalf("usage does not end with blank line and module footer: %q", got)
+	}
+	if strings.HasSuffix(got, "\n\n\n") {
+		t.Fatalf("usage ends with extra blank lines: %q", got)
 	}
 }

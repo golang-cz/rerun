@@ -52,9 +52,9 @@ Deprecated: -watch, -ignore and -run (use --on, --except and --).
 
 const modulePath = "github.com/golang-cz/rerun"
 
-// writeUsage prints the module@version header above the usage text.
+// writeUsage prints the module@version footer below the usage text.
 func writeUsage(w io.Writer) {
-	fmt.Fprintf(w, "%s %s\n\n%s", modulePath, version, usage)
+	fmt.Fprintf(w, "%s\n%s %s\n", usage, modulePath, version)
 }
 
 // writeVersion prints the bare version, so scripts can compare it directly.
