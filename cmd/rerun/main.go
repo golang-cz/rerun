@@ -15,18 +15,26 @@ var version = "dev"
 
 const usage = `rerun - re-run a command on file system changes
 
-Usage:
-  rerun                                run all rerun.yml targets in parallel
-  rerun <target> [target...]           start these rerun.yml targets; the TUI
-                                       still lists every target, space starts one
-  rerun -- <cmd>                       ad-hoc run: watch ./ and run <cmd>
-  rerun a b --except c d -- <cmd>      bare words = watchlist, --except = ignorelist
-  rerun --on a b --except c d -- <cmd> --on is an explicit watchlist keyword
+Config mode, reads rerun.yml:
+  rerun [<target>...]
 
-Lists are also read from stdin when it is not a TTY:
-  find . -name '*.go' | rerun -- go test
+    <target>...          start only these (default: all); the TUI
+                         still lists every target, space starts one
+
+Ad-hoc mode, no rerun.yml needed:
+  rerun [<path>...] [--except <path>...] -- <cmd>
+
+    [--on] <path>...     files, folders or globs to watch (default: ./)
+    --except <path>...   files, folders or globs to skip
+    -- <cmd>             the command to run; it restarts on every change
+
+  Example: rerun src docs --except '*.log' -- make test
+
+Paths can also be piped in, one per line:
+  git ls-files | rerun -- make test
 
 Everything after -- is the command, passed through verbatim.
+Files matched by .gitignore are not watched unless you name them; -no-gitignore turns that off.
 
 rerun.yml targets: a top-level targets: block holds them
 
