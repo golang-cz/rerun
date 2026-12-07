@@ -1473,7 +1473,7 @@ var helpShortKeys = [][2]string{
 	{"o i", "pick a link · pane i: original lines"},
 	{"ctrl+o", "open the current target's link"},
 	{"←/→", "expand or fold a group; → on a target focuses the log pane"},
-	{"esc", "scrollback: back to live · else back out one level"},
+	{"esc", "scrollback: back to live · else back out one level · then asks to quit"},
 	{"e", "fs events (last 10 min)"},
 	{"enter → a =", "pane: → expand · ← collapse · a adds key, = filters value"},
 	{"c", "copies the line or selection"},

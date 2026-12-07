@@ -625,7 +625,7 @@ place as `built <duration>` or `✗ build failed`.
 | `s` | stop the target |
 | `m` | mute or unmute its stream |
 | `d` | drop its older output and mute it |
-| `esc` | back the scope out: a target to its group, a group to all |
+| `esc` | back the scope out: a target to its group, a group to all; with nothing left, asks to quit |
 
 On a group header, `space`, `r` and `m` act on all its targets.
 
