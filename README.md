@@ -122,8 +122,8 @@ Ad-hoc mode, no rerun.yml needed:
 
   Example: rerun src docs --except '*.log' -- go test ./...
 
-Paths can also be piped in, one per line:
-  git ls-files | rerun -- go test ./...
+Watch only the files your branch changed, piped one per line:
+  git diff --name-only main | rerun -- go test ./...
 ```
 
 - Everything after `--` is the command, passed through verbatim.
