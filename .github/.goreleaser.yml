@@ -14,7 +14,7 @@ builds:
       - amd64
       - arm64
     ldflags:
-      - -s -w -X main.version=v{{.Version}}
+      - -s -w -X main.version={{ .Env.RERUN_VERSION }}
 
 archives:
   - name_template: "{{ .Binary }}.{{ .Os }}-{{ .Arch }}"
@@ -40,7 +40,7 @@ release:
 
     ## Build from source
     ```
-    go install -ldflags="-s -w -X main.version=v{{.Version}}" github.com/golang-cz/rerun/cmd/rerun@v{{.Version}}
+    go install -ldflags="-s -w -X main.version={{ .Env.RERUN_VERSION }}" github.com/golang-cz/rerun/cmd/rerun@v{{.Version}}
     ```
 
     ## Golang (go.mod tool)

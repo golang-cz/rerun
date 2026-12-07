@@ -27,6 +27,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: "go.mod"
+      - name: Compute CalVer version
+        run: echo "RERUN_VERSION=$(make -s version)" >> "$GITHUB_ENV"
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7
         with:

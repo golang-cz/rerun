@@ -152,6 +152,8 @@ Watch only the files your branch changed, piped one per line:
 
 Flags override the matching fields of `rerun.yml` targets, e.g. `rerun api -delay 1s`.
 
+Git tags (`vX.Y.Z`) are the Go module version. The binary prints a CalVer version, `vYY.M.D-sha`, from the commit it was built from, e.g. `v26.12.7-701e5bb`.
+
 `-migrate` rewrites the nearest `rerun.yml` in place, renaming each target's `open:` to
 `link:`. Comments and the rest of the file keep their bytes. It prints one line per
 renamed target, or says there is nothing to rename.
