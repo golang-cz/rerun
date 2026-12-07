@@ -35,15 +35,7 @@ Everything after -- is the command, passed through verbatim.
 Files matched by .gitignore are not watched unless you name them;
 -no-gitignore turns that off.
 
-rerun.yml targets: a top-level targets: block holds them
-
-rerun.yml groups: a top-level groups: block shares columns, and a target names one
-  with group:
-
-rerun.yml target keys: run, build, health, desc, on, except, link,
-  columns, group, mute, keep, start, delay, cooldown, grace
-
-rerun.yml links: a top-level links: block of named URLs or commands, listed first by o
+rerun.yml reference: https://github.com/golang-cz/rerun#rerunyml
 
 Flags:
   -delay <dur>      batch window before restarting a command (default 200ms)
