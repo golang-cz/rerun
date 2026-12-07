@@ -235,7 +235,10 @@ func (w *Watcher) Watch(delay time.Duration) <-chan ChangeSet {
 
 						keep := w.globKept(event.Name)
 						if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
-							w.forgetDir(event.Name)
+							// One dir event stands for every file below it, whatever the dir is named.
+							if w.forgetDir(event.Name) {
+								keep = true
+							}
 							delete(w.hashes, event.Name)
 						} else if keep && !isDir && w.sameContent(event.Name) {
 							continue
@@ -399,6 +402,11 @@ func (w *Watcher) walkRoot(root string, found func(file string) bool) {
 			return filepath.SkipDir
 		}
 
+		// Nothing deeper can match an anchored, ** free glob, so watching it only adds noise.
+		if w.beyondGlobReach(path) {
+			return filepath.SkipDir
+		}
+
 		// Glob-ignored dirs must be skipped, or writes under them retrigger the target.
 		for ignorePath := range w.ignore {
 			if strings.Contains(ignorePath, "*") && matchGlobPattern(ignorePath, path) {
@@ -435,13 +443,14 @@ func (w *Watcher) excepted(path string) bool {
 }
 
 // forgetDir keeps a removed dir's cache entries from leaking into its recreation.
-func (w *Watcher) forgetDir(dir string) {
+// It reports whether dir was a watched directory.
+func (w *Watcher) forgetDir(dir string) bool {
 	w.rulesMu.Lock()
 	defer w.rulesMu.Unlock()
 	clean := filepath.Clean(dir)
 	// Most events are plain files; the O(1) miss spares them the prefix scans.
 	if _, ok := w.fullyWatched[clean]; !ok {
-		return
+		return false
 	}
 	below := clean + string(os.PathSeparator)
 	under := func(p string) bool { return p == clean || strings.HasPrefix(p, below) }
@@ -462,6 +471,7 @@ func (w *Watcher) forgetDir(dir string) {
 			delete(w.dirIgnored, p)
 		}
 	}
+	return true
 }
 
 // addFileOnly watches file's parent dir and keeps only events for file.
@@ -490,25 +500,61 @@ func (w *Watcher) keepsEvent(name string) bool {
 	return ok
 }
 
-// globKept reports whether a glob or plain watch wants name. Names outside every glob base pass.
+// globKept reports whether a plain watch or a glob wants name.
 func (w *Watcher) globKept(name string) bool {
+	if len(w.globs) == 0 {
+		return true
+	}
 	clean := filepath.Clean(name)
 	for _, root := range w.plainRoots {
 		if underDir(root, clean) {
 			return true
 		}
 	}
-	scoped := false
+	for _, g := range w.globs {
+		if underDir(g.base, clean) && matchGlob(g.pattern, clean, true) {
+			return true
+		}
+	}
+	return false
+}
+
+// beyondGlobReach reports whether dir sits so deep that no glob can match anything inside it.
+func (w *Watcher) beyondGlobReach(dir string) bool {
+	if len(w.globs) == 0 {
+		return false
+	}
+	clean := filepath.Clean(dir)
+	for _, root := range w.plainRoots {
+		if underDir(root, clean) {
+			return false
+		}
+	}
+	covered := false
 	for _, g := range w.globs {
 		if !underDir(g.base, clean) {
 			continue
 		}
-		scoped = true
-		if matchGlobPattern(g.pattern, clean) {
-			return true
+		covered = true
+		// A slash-free pattern matches at any depth, and ** spans segments.
+		if !strings.Contains(g.pattern, "/") || strings.Contains(g.pattern, "**") {
+			return false
+		}
+		if segmentCount(clean) < segmentCount(g.pattern) {
+			return false
 		}
 	}
-	return !scoped
+	return covered
+}
+
+func segmentCount(path string) int {
+	switch path {
+	case ".":
+		return 0
+	case string(os.PathSeparator):
+		return 1
+	}
+	return len(strings.Split(filepath.ToSlash(path), "/"))
 }
 
 // underDir reports whether path is dir or sits below it, with "." covering every relative path.
@@ -516,7 +562,11 @@ func underDir(dir, path string) bool {
 	if dir == "." {
 		return !filepath.IsAbs(path)
 	}
-	return path == dir || strings.HasPrefix(path, dir+string(os.PathSeparator))
+	prefix := dir
+	if !strings.HasSuffix(prefix, string(os.PathSeparator)) {
+		prefix += string(os.PathSeparator)
+	}
+	return path == dir || strings.HasPrefix(path, prefix)
 }
 
 // gitignoreFile is a parsed .gitignore anchored at base.
@@ -879,9 +929,18 @@ func splitGlob(entry string) (base, pattern string) {
 // relative, so it matches any suffix of the path: `dir/*.md` matches
 // `dir/a.md` and `/abs/dir/a.md`, but not `dir/sub/a.md`. `**` spans segments.
 func matchGlobPattern(pattern, path string) bool {
+	return matchGlob(pattern, path, false)
+}
+
+// matchGlob is matchGlobPattern with an anchored mode: a pattern holding a
+// slash then matches from the start of path, and only a slash-free one matches at any depth.
+func matchGlob(pattern, path string, anchored bool) bool {
 	patternSegs := strings.Split(filepath.ToSlash(pattern), "/")
 	pathSegs := strings.Split(filepath.ToSlash(path), "/")
 
+	if anchored && len(patternSegs) > 1 {
+		return matchSegments(patternSegs, pathSegs)
+	}
 	for i := 0; i <= len(pathSegs); i++ {
 		if matchSegments(patternSegs, pathSegs[i:]) {
 			return true
