@@ -329,10 +329,6 @@ func (m *tuiModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if m.scopeState() != before {
 				break
 			}
-			if len(m.pills) > 0 {
-				m.showHint("pills stay · ↑ picks a pill · click × to remove")
-				break
-			}
 			// Esc asks to quit only once nothing is left to peel back, never quits on its own.
 			if !hadSelection {
 				m.confirmQuit = true

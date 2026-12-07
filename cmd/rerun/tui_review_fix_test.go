@@ -145,12 +145,16 @@ func TestGroupKeysIgnoredWhenPaneHasFocus(t *testing.T) {
 	}
 }
 
-func TestEscThatChangesNothingHintsAtChips(t *testing.T) {
+// Pills do not block the quit modal: esc with pills active asks to quit and keeps them.
+func TestEscWithPillsOpensQuitModal(t *testing.T) {
 	m := alphaModel(t)
 	commitText(m, "/", "alpha")
 	press(m, "esc")
-	if !strings.HasPrefix(m.hint, "pills stay") {
-		t.Fatalf("hint = %q, want the pills-stay hint", m.hint)
+	if !m.confirmQuit {
+		t.Fatal("esc with pills active did not open the quit modal")
+	}
+	if len(m.pills) != 1 {
+		t.Fatalf("esc dropped pills: %+v, want the pill kept", m.pills)
 	}
 }
 

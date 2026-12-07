@@ -67,7 +67,6 @@ func TestTableModeKeepsCopyAndFilterOnRawLines(t *testing.T) {
 	if m.paneLen() != 1 {
 		t.Fatalf("filter kept %d rows, want the raw line to match", m.paneLen())
 	}
-	press(m, "esc")
 
 	x, y := paneX(m), m.headerRows()
 	m.handleMouse(mouse(x, y, false))
