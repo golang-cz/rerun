@@ -44,11 +44,23 @@ Flags:
   -grace <dur>      time between SIGTERM and SIGKILL (default 5s)
   -no-gitignore     do not filter watched files through .gitignore
   -migrate          rename old keys (target open: to link:, links link: to url:) in rerun.yml and its imports
-  -h, -help         show this help
+  -h, -help, --help show this help
   -v, -version, --version show version
 
 Deprecated: -watch, -ignore and -run (use --on, --except and --).
 `
+
+const modulePath = "github.com/golang-cz/rerun"
+
+// writeUsage prints the module@version header above the usage text.
+func writeUsage(w io.Writer) {
+	fmt.Fprintf(w, "%s %s\n\n%s", modulePath, version, usage)
+}
+
+// writeVersion prints the bare version, so scripts can compare it directly.
+func writeVersion(w io.Writer) {
+	fmt.Fprintln(w, version)
+}
 
 // configHint follows a rerun.yml load failure. The usage wall would bury the
 // parse error, so the fix stays one line and points at -h for the key list.
@@ -77,10 +89,10 @@ func main() {
 
 	switch {
 	case args.Help:
-		fmt.Fprint(os.Stdout, usage)
+		writeUsage(os.Stdout)
 		os.Exit(0)
 	case args.Version:
-		fmt.Fprintf(os.Stdout, "rerun %s\n", version)
+		writeVersion(os.Stdout)
 		os.Exit(0)
 	case args.Migrate:
 		os.Exit(runMigrate())

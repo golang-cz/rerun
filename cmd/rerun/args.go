@@ -124,7 +124,7 @@ parse:
 		case "-no-gitignore":
 			args.NoGitignore = true
 
-		case "-h", "-help":
+		case "-h", "-help", "--help":
 			args.Help = true
 			break parse
 

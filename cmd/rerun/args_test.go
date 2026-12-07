@@ -90,6 +90,11 @@ func TestParseGrammar(t *testing.T) {
 			want: Args{Help: true},
 		},
 		{
+			name: "help double dash",
+			argv: []string{"--help"},
+			want: Args{Help: true},
+		},
+		{
 			name: "version",
 			argv: []string{"-version"},
 			want: Args{Version: true},

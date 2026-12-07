@@ -297,7 +297,7 @@ targets:
 
 - `-delay`, `-cooldown`, `-grace` — override per run (CLI wins over rerun.yml)
 - `-no-gitignore` — turn off .gitignore filtering and watch ignored files too
-- `-h`, `-version`
+- `-h`, `--help`, `-version`
 
 ## Shutdown
 

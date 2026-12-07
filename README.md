@@ -135,7 +135,7 @@ rerun --on a b --except c d -- <cmd> --on is an explicit watchlist keyword
 -grace <dur>      time between SIGTERM and SIGKILL (default 5s)
 -no-gitignore     do not filter watched files through .gitignore
 -migrate          rewrite target open: keys to link: in rerun.yml
--h, -help         show this help
+-h, -help, --help show this help
 -v, -version, --version show version
 ```
 
