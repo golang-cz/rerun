@@ -37,6 +37,8 @@ type Watcher struct {
 	stampsAt     time.Time
 	rulesMu      sync.Mutex                     // the rule caches belong to the event goroutine; this only fences tests that probe gitignored directly
 	pinned       map[string]struct{}            // explicit on: roots, never ignored themselves
+	globs        []watchGlob                    // glob entries; each event under a glob's base must match one
+	plainRoots   []string                       // non-glob entries; every event under one is kept
 	fileOnlyDirs map[string]map[string]struct{} // dir -> single-file roots watched through it
 	fullyWatched map[string]struct{}            // dirs watched by the directory walk
 	hashes       map[string]uint64              // file -> content hash at its last event, to drop saves that changed nothing
@@ -116,9 +118,17 @@ func (w *Watcher) Watch(delay time.Duration) <-chan ChangeSet {
 
 	w.watchOnce.Do(func() {
 		// resolve add + ignore paths
+		// Globs are matched per event, so files created later still count.
 		var roots []string
 		for path := range w.watch {
-			roots = append(roots, expandGlobPaths(path)...)
+			if !isWatchGlob(path) {
+				w.plainRoots = append(w.plainRoots, filepath.Clean(path))
+				roots = append(roots, path)
+				continue
+			}
+			base, pattern := splitGlob(path)
+			w.globs = append(w.globs, watchGlob{base: base, pattern: pattern})
+			roots = append(roots, base)
 		}
 
 		// Pins are global: an explicit on: root survives any ignore, and warns once
@@ -223,16 +233,22 @@ func (w *Watcher) Watch(delay time.Duration) <-chan ChangeSet {
 							continue
 						}
 
+						keep := w.globKept(event.Name)
 						if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
 							w.forgetDir(event.Name)
 							delete(w.hashes, event.Name)
-						} else if !isDir && w.sameContent(event.Name) {
+						} else if keep && !isDir && w.sameContent(event.Name) {
+							continue
+						}
+						// A new dir is walked even if its name misses the globs; the walk filters its files.
+						newDir := event.Op&fsnotify.Create != 0 && isDir
+						if !keep && !newDir {
 							continue
 						}
 
 						// A dir made after startup is invisible to fsnotify until
 						// added, and files created in it before then raise no event.
-						if event.Op&fsnotify.Create != 0 && isDir {
+						if newDir {
 							w.forgetDir(event.Name)
 							seen := 0
 							w.walkRoot(event.Name, func(file string) bool {
@@ -240,14 +256,21 @@ func (w *Watcher) Watch(delay time.Duration) <-chan ChangeSet {
 									return false
 								}
 								seen++
-								change.Files[file] = struct{}{}
-								change.Ops[file] |= fsnotify.Create
+								if w.globKept(file) {
+									change.Files[file] = struct{}{}
+									change.Ops[file] |= fsnotify.Create
+								}
 								return true
 							})
-							if seen == newDirFileCap {
+							if seen == newDirFileCap && keep {
 								change.Files[event.Name] = struct{}{}
 								change.Ops[event.Name] |= fsnotify.Create
 							}
+						}
+
+						// A dir that only fed the walk leaves nothing to deliver.
+						if !keep && len(change.Files) == 0 {
+							continue
 						}
 
 						if timeoutC == nil {
@@ -257,13 +280,15 @@ func (w *Watcher) Watch(delay time.Duration) <-chan ChangeSet {
 							resetTimer(timer, delay)
 						}
 
-						if len(change.Files) == 0 {
-							change.FirstFile = event.Name
+						if keep {
+							if len(change.Files) == 0 {
+								change.FirstFile = event.Name
+							}
+							change.Files[event.Name] = struct{}{}
+							// Merged, not replaced: a create arrives with its write, and the
+							// create is the interesting half.
+							change.Ops[event.Name] |= event.Op
 						}
-						change.Files[event.Name] = struct{}{}
-						// Merged, not replaced: a create arrives with its write, and the
-						// create is the interesting half.
-						change.Ops[event.Name] |= event.Op
 
 					case err, ok := <-w.watcher.Errors:
 						if !ok {
@@ -463,6 +488,35 @@ func (w *Watcher) keepsEvent(name string) bool {
 	}
 	_, ok = files[clean]
 	return ok
+}
+
+// globKept reports whether a glob or plain watch wants name. Names outside every glob base pass.
+func (w *Watcher) globKept(name string) bool {
+	clean := filepath.Clean(name)
+	for _, root := range w.plainRoots {
+		if underDir(root, clean) {
+			return true
+		}
+	}
+	scoped := false
+	for _, g := range w.globs {
+		if !underDir(g.base, clean) {
+			continue
+		}
+		scoped = true
+		if matchGlobPattern(g.pattern, clean) {
+			return true
+		}
+	}
+	return !scoped
+}
+
+// underDir reports whether path is dir or sits below it, with "." covering every relative path.
+func underDir(dir, path string) bool {
+	if dir == "." {
+		return !filepath.IsAbs(path)
+	}
+	return path == dir || strings.HasPrefix(path, dir+string(os.PathSeparator))
 }
 
 // gitignoreFile is a parsed .gitignore anchored at base.
@@ -787,35 +841,38 @@ func (c *ChangeSet) String() string {
 	return strings.Join(files, "\n")
 }
 
-// expandGlobPaths expands a watch entry containing glob metachars into existing paths.
-func expandGlobPaths(pattern string) []string {
-	if !strings.ContainsAny(pattern, "*?[") {
-		return []string{pattern}
+// isWatchGlob reports whether a watch entry is a glob. A literal path that
+// happens to hold metachars and exists is a plain path.
+func isWatchGlob(entry string) bool {
+	if !strings.ContainsAny(entry, "*?[") {
+		return false
 	}
+	_, err := os.Stat(entry)
+	return err != nil
+}
 
-	matches, err := filepath.Glob(pattern)
-	if err != nil {
-		return nil
+// watchGlob is a glob watch entry: its static base dir is walked, and events under it must match pattern.
+type watchGlob struct {
+	base    string
+	pattern string
+}
+
+// splitGlob returns the static dir before the first wildcard segment, and the cleaned pattern.
+func splitGlob(entry string) (base, pattern string) {
+	pattern = filepath.Clean(entry)
+	segs := strings.Split(filepath.ToSlash(pattern), "/")
+	n := 0
+	for n < len(segs) && !strings.ContainsAny(segs[n], "*?[") {
+		n++
 	}
-
-	if len(matches) == 0 {
-		// A literal path can contain metachars (e.g. a dir named "foo[1]");
-		// the glob finds nothing, but the path itself may exist.
-		if _, err := os.Stat(pattern); err != nil {
-			return nil
-		}
-		return []string{pattern}
+	switch {
+	case n == 0:
+		return ".", pattern
+	case strings.Join(segs[:n], "/") == "":
+		return "/", pattern
+	default:
+		return filepath.FromSlash(strings.Join(segs[:n], "/")), pattern
 	}
-
-	paths := make([]string, 0, len(matches))
-	for _, match := range matches {
-		if _, err := os.Stat(match); err != nil {
-			continue
-		}
-		paths = append(paths, match)
-	}
-
-	return paths
 }
 
 // matchGlobPattern reports whether path matches pattern. The pattern is

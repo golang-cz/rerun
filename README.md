@@ -128,6 +128,7 @@ Watch only the files your branch changed, piped one per line:
 
 - Everything after `--` is the command, passed through verbatim.
 - Files matched by `.gitignore` are not watched unless you name them. `-no-gitignore` turns that off.
+- Globs match as files appear: a new file that fits `'src/**/*.ts'` triggers a change, and `**` spans folders. A glob without `/`, such as `'*.go'`, matches at any depth. Quote globs so the shell does not expand them first.
 - Naming targets picks what starts, not what is listed. The TUI still shows every
   `rerun.yml` target. The named ones come up running; the rest stay off until you
   press `space` on them.

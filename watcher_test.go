@@ -36,39 +36,36 @@ func writeGitignore(t *testing.T, dir, content string) {
 	}
 }
 
-func TestExpandGlobPaths(t *testing.T) {
-	dir := t.TempDir()
-	a := filepath.Join(dir, "a_test.go")
-	b := filepath.Join(dir, "b.go")
-	writeFiles(t, a, b)
-
-	got := expandGlobPaths(filepath.Join(dir, "*_test.go"))
-	if len(got) != 1 || got[0] != a {
-		t.Fatalf("glob = %v, want [%s]", got, a)
+func TestSplitGlob(t *testing.T) {
+	cases := []struct{ in, base, pattern string }{
+		{"*.go", ".", "*.go"},
+		{"./*.go", ".", "*.go"},
+		{"src/**/*.ts", "src", "src/**/*.ts"},
+		{"cmd/*/main.go", "cmd", "cmd/*/main.go"},
+		{"/abs/src/*.go", "/abs/src", "/abs/src/*.go"},
+		{"/*.go", "/", "/*.go"},
 	}
-
-	got = expandGlobPaths(b)
-	if len(got) != 1 || got[0] != b {
-		t.Fatalf("non-glob = %v, want [%s]", got, b)
-	}
-
-	if got := expandGlobPaths(filepath.Join(dir, "*.nomatch")); len(got) != 0 {
-		t.Fatalf("no match = %v, want empty", got)
+	for _, c := range cases {
+		base, pattern := splitGlob(c.in)
+		if base != c.base || pattern != c.pattern {
+			t.Errorf("splitGlob(%q) = (%q, %q), want (%q, %q)", c.in, base, pattern, c.base, c.pattern)
+		}
 	}
 }
 
-func TestExpandGlobPathsLiteralMetachars(t *testing.T) {
+func TestIsWatchGlobLiteralMetachars(t *testing.T) {
 	dir := t.TempDir()
 	literal := filepath.Join(dir, "file[1].go")
 	writeFiles(t, literal)
 
-	got := expandGlobPaths(literal)
-	if len(got) != 1 || got[0] != literal {
-		t.Fatalf("literal metachars = %v, want [%s]", got, literal)
+	if isWatchGlob(literal) {
+		t.Fatalf("existing literal %s treated as a glob", literal)
 	}
-
-	if got := expandGlobPaths(filepath.Join(dir, "nope[1].go")); len(got) != 0 {
-		t.Fatalf("missing literal metachars = %v, want empty", got)
+	if !isWatchGlob(filepath.Join(dir, "*_test.go")) {
+		t.Fatal("glob not recognised")
+	}
+	if !isWatchGlob(filepath.Join(dir, "nope[1].go")) {
+		t.Fatal("missing literal with metachars should still be a glob")
 	}
 }
 
@@ -194,7 +191,7 @@ func TestWatchSingleFileWithParentRootDeliversSiblings(t *testing.T) {
 	}
 }
 
-func TestWatchGlobOnlyWatchesMatches(t *testing.T) {
+func TestWatchGlobWatchesBaseDir(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a_test.go")
 	b := filepath.Join(dir, "b.go")
@@ -233,7 +230,7 @@ func TestWatchGlobDeliversChanges(t *testing.T) {
 		t.Fatalf("ChangeSet files = %v, want %s", change.Files, a)
 	}
 
-	// b.go is not matched by the glob, so no watch covers it.
+	// b.go misses the glob, so its write is dropped.
 	writeFiles(t, b)
 	assertNoChange(t, changes, 300*time.Millisecond)
 }
