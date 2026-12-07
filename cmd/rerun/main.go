@@ -32,7 +32,8 @@ Watch only the files your branch changed, piped one per line:
   git diff --name-only main | rerun -- go test ./...
 
 Everything after -- is the command, passed through verbatim.
-Files matched by .gitignore are not watched unless you name them; -no-gitignore turns that off.
+Files matched by .gitignore are not watched unless you name them;
+-no-gitignore turns that off.
 
 rerun.yml targets: a top-level targets: block holds them
 
