@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/golang-cz/rerun"
 )
 
@@ -48,7 +49,7 @@ func statusModel(t *testing.T, targets ...Target) (m *tuiModel, out *programStat
 	t.Helper()
 	m = newTestModel(t, targets...)
 	out = newProgramStatus(io.Discard)
-	m.statusSink = out
+	m.progStatus = out
 	apply = func(ev event) {
 		m.applyEvent(ev)
 		out.sync(m.targets)
@@ -234,7 +235,7 @@ func TestProgramStatusWireLimitsAndShutdown(t *testing.T) {
 		t.Fatalf("bad message %q", fields["msg"])
 	}
 	s.close()
-	if got, want := quit.String(), "\x1b]7501;state=clear\x07"; got != want {
+	if got, want := quit.String(), ansi.ClearProgramStatusID("rerun/"+s.run)+ansi.ClearProgramStatus; got != want {
 		t.Fatalf("shutdown output %q, want %q", got, want)
 	}
 }
@@ -257,31 +258,6 @@ func TestStatusFlushKeepsOrderAcrossWrites(t *testing.T) {
 	}
 	if out.queued.buf.Len() > 0 {
 		t.Fatal("records left behind")
-	}
-}
-
-// The queue keeps its order even if a Raw is formatted off the event loop
-// while sync is still queueing: every take gets a whole prefix of what is left.
-func TestStatusQueueTakesInOrderAcrossGoroutines(t *testing.T) {
-	q := &statusQueue{}
-	var got strings.Builder
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for range 500 {
-			got.WriteString(q.String())
-		}
-	}()
-	var want strings.Builder
-	for i := range 500 {
-		rec := fmt.Sprintf("<%d>", i)
-		q.add(rec)
-		want.WriteString(rec)
-	}
-	<-done
-	got.WriteString(q.String())
-	if got.String() != want.String() {
-		t.Fatalf("records reordered or lost:\n got %q\nwant %q", got.String(), want.String())
 	}
 }
 
@@ -381,7 +357,7 @@ func TestSummarize(t *testing.T) {
 		{"all quiet", []*tuiTarget{{spec: Target{Name: "api"}, state: stateRunning}}, reportIdle},
 		{"one building", []*tuiTarget{building("api")}, statusReport{"working", "Building api"}},
 		{"three building", []*tuiTarget{building("a"), building("b"), building("c")}, statusReport{"working", "Building a, b, c"}},
-		{"many building", []*tuiTarget{building("a"), building("b"), building("c"), building("d")}, statusReport{"working", "Building 4 targets"}},
+		{"many building", []*tuiTarget{building("a"), building("b"), building("c"), building("d")}, statusReport{"working", "Building a, b and 2 more"}},
 		{"failure beats building", []*tuiTarget{building("web"), failed("api")}, statusReport{"error", "api: build failed"}},
 		{"unhealthy", []*tuiTarget{unhealthy("api")}, statusReport{"error", "api: health check failed"}},
 		{"both", []*tuiTarget{failed("a"), unhealthy("b")}, statusReport{"error", "a: build failed; b: health check failed"}},
@@ -417,7 +393,7 @@ func TestProgramStatusSummaryInView(t *testing.T) {
 	apply(event{kind: evBuildOK, target: "api"})
 	want(tea.ProgramStateIdle, "")
 
-	m.statusSink = noStatus{}
+	m.progStatus = nil
 	if got := m.View().ProgramStatus; got != nil {
 		t.Fatalf("status off still reports %+v", got)
 	}
@@ -431,4 +407,47 @@ func TestStopTargetClearsHealth(t *testing.T) {
 	if row.health != "" {
 		t.Fatalf("a stopped row kept health %q", row.health)
 	}
+}
+
+// Close clears only this run's subtree, and nothing if it never reported.
+func TestProgramStatusCloseClearsOnlyItsSubtree(t *testing.T) {
+	var term, quiet bytes.Buffer
+	one, two := newProgramStatus(&term), newProgramStatus(io.Discard)
+	rows := []*tuiTarget{{spec: Target{Name: "api"}, state: stateExited, buildFailed: true}}
+	one.sync(rows)
+	two.sync(rows)
+	one.close()
+	got := term.String()
+	if strings.Contains(got, two.run) || !strings.HasPrefix(got, ansi.ClearProgramStatusID("rerun/"+one.run)) {
+		t.Fatalf("shutdown output %q, want only this run's subtree first", got)
+	}
+	newProgramStatus(&quiet).close()
+	if quiet.Len() != 0 {
+		t.Fatalf("a run that reported nothing wrote %q on quit", quiet.String())
+	}
+}
+
+// The terminal may have lost the records during a suspend, so resume sends them again.
+func TestProgramStatusResumeResendsRecords(t *testing.T) {
+	m, out, apply := statusModel(t, target("api"))
+	apply(event{kind: evBuildStarted, target: "api"})
+	first := takeStatus(t, out, "build", "working")["id"]
+	m.Update(tea.ResumeMsg{})
+	if got := takeStatus(t, out, "build", "working")["id"]; got != first {
+		t.Fatalf("resent %q, want the same record %q", got, first)
+	}
+}
+
+// An id the protocol rejects is not stored, so a later sync can still report it.
+func TestProgramStatusRetriesRejectedRecord(t *testing.T) {
+	s := newProgramStatus(io.Discard)
+	s.run = strings.Repeat("a", 200) // every id built from it is over the protocol's length limit
+	rows := []*tuiTarget{{spec: Target{Name: "api"}, state: stateExited, buildFailed: true}}
+	s.sync(rows)
+	if len(s.active) != 0 || s.queued.buf.Len() != 0 {
+		t.Fatalf("stored a record the protocol rejected: %+v", s.active)
+	}
+	s.run = runID()
+	s.sync(rows)
+	takeStatus(t, s, "build", "error")
 }

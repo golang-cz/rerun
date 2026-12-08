@@ -86,8 +86,11 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if mm, ok := msg.(tea.MouseMotionMsg); ok {
 		return m.handleMouse(mm)
 	}
+	if _, ok := msg.(tea.ResumeMsg); ok {
+		m.progStatus.resume()
+	}
 	model, cmd := m.update(msg)
-	return model, tea.Batch(cmd, m.statusSink.sync(m.targets))
+	return model, tea.Batch(cmd, m.progStatus.sync(m.targets))
 }
 
 func (m *tuiModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {

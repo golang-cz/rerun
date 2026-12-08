@@ -12,24 +12,20 @@ import (
 	"time"
 )
 
-func TestNewStatusSink(t *testing.T) {
-	type kind string
-	kindOf := func(s statusSink) kind {
-		switch s := s.(type) {
-		case noStatus:
+func TestNewProgramStatusFromEnv(t *testing.T) {
+	kindOf := func(s *programStatus) string {
+		switch {
+		case s == nil:
 			return "off"
-		case *programStatus:
-			if s.herdr != nil {
-				return "osc+herdr"
-			}
-			return "osc"
+		case s.herdr != nil:
+			return "osc+herdr"
 		}
-		return "unknown"
+		return "osc"
 	}
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
-		want kind
+		want string
 	}{
 		{"plain terminal", nil, "osc"},
 		{"opt out", map[string]string{"RERUN_PROGRAM_STATUS": "0"}, "off"},
@@ -39,7 +35,7 @@ func TestNewStatusSink(t *testing.T) {
 		{"herdr-core", map[string]string{"HC_TERMINAL_ID": "t1", "HC_SESSION": "work"}, "osc"},
 		{"herdr-core inside a herdr pane", map[string]string{"HERDR_PANE_ID": "p1", "HC_TERMINAL_ID": "t1"}, "osc"},
 	} {
-		s := newStatusSink(func(k string) string { return tc.env[k] }, io.Discard, func(string) {})
+		s := newProgramStatusFromEnv(func(k string) string { return tc.env[k] }, io.Discard, func(string) {})
 		if got := kindOf(s); got != tc.want {
 			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
 		}
@@ -199,7 +195,7 @@ func TestSyncStatusFeedsHerdr(t *testing.T) {
 	out.herdr = newHerdrReporter("p1", f.run, func(error) {})
 	t.Cleanup(out.close)
 	m.applyEvent(event{kind: evBuildStarted, target: "api"})
-	if cmd := m.statusSink.sync(m.targets); cmd == nil {
+	if cmd := m.progStatus.sync(m.targets); cmd == nil {
 		t.Fatal("herdr mode dropped the OSC records")
 	}
 	if got := m.View().ProgramStatus; got == nil || got.Message != "Building api" {
@@ -208,5 +204,65 @@ func TestSyncStatusFeedsHerdr(t *testing.T) {
 	f.wait(t, 1)
 	if c := f.snapshot()[0]; flag(c, "--state") != "working" || flag(c, "--message") != "Building api" {
 		t.Fatalf("reported %q", c)
+	}
+}
+
+// Close must not wait out a report stuck in the CLI: the quit would hang on it.
+func TestHerdrCloseDoesNotWaitForInFlightReport(t *testing.T) {
+	entered := make(chan struct{})
+	run := func(ctx context.Context, args ...string) error {
+		close(entered)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	h := newHerdrReporter("p1", run, func(err error) { t.Errorf("a cut-short call reported a failure: %v", err) })
+	h.report(statusReport{"working", "Building a"})
+	<-entered
+	start := time.Now()
+	h.close()
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("close took %v with a report in flight", d)
+	}
+}
+
+// A report that fails after a good one must not keep the pane held by rerun.
+func TestHerdrReleasesAfterLaterFailure(t *testing.T) {
+	seen := make(chan string, 8)
+	calls := 0
+	run := func(_ context.Context, args ...string) error {
+		calls++
+		seen <- args[1]
+		if calls == 2 {
+			return errors.New("timeout")
+		}
+		return nil
+	}
+	var errs []error
+	h := newHerdrReporter("p1", run, func(err error) { errs = append(errs, err) })
+	h.report(statusReport{"working", "Building a"})
+	<-seen
+	h.report(statusReport{"error", "a: build failed"})
+	<-seen
+	h.close()
+	var got []string
+	for len(seen) > 0 {
+		got = append(got, <-seen)
+	}
+	if !slices.Equal(got, []string{"release-agent"}) {
+		t.Fatalf("calls after close = %q, want one release-agent", got)
+	}
+	if len(errs) != 1 {
+		t.Fatalf("errors = %v, want the one failed report", errs)
+	}
+}
+
+func TestHerdrReporterKeepsMessageOneLine(t *testing.T) {
+	f := newFakeHerdr()
+	h := newHerdrReporter("p1", f.run, func(error) {})
+	h.report(statusReport{"working", "Building a\n\tb"})
+	f.wait(t, 1)
+	h.close()
+	if got := flag(f.snapshot()[0], "--message"); got != "Building a b" {
+		t.Fatalf("message = %q, want one line", got)
 	}
 }

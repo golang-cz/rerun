@@ -32,8 +32,8 @@ func runTUI(targets []Target, cfg *Config, signals <-chan os.Signal) int {
 	defer tty.restore()
 
 	model := newConfigTUI(targets, cfg)
-	model.statusSink = newStatusSink(os.Getenv, os.Stdout, tuiSink(model.events).notice)
-	defer model.statusSink.close()
+	model.progStatus = newProgramStatusFromEnv(os.Getenv, os.Stdout, tuiSink(model.events).notice)
+	defer model.progStatus.close()
 	for _, n := range cfg.Notices {
 		model.group.sink.emit(noticeEvent(n))
 	}
@@ -196,8 +196,8 @@ type tuiTarget struct {
 // the right.
 type tuiModel struct {
 	group *targetGroup
-	// statusSink is where the rows' build and health go, besides the screen.
-	statusSink statusSink
+	// progStatus is where the rows' build and health go, besides the screen; nil when off.
+	progStatus *programStatus
 	// missing is the optional imports whose file is absent, drawn after the list.
 	missing []missingImport
 	// events is what the runners send; the status sink's notices go in too.
@@ -476,7 +476,6 @@ func newTUI(targets []Target) *tuiModel {
 
 	m := &tuiModel{
 		group:      group,
-		statusSink: noStatus{},
 		events:     events,
 		stop:       make(chan struct{}),
 		version:    version,
