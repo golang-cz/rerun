@@ -4,47 +4,42 @@ import (
 	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"unicode/utf8"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
-// Insurance, not a live race: os.File already writes whole; Fd stays so bubbletea still sees a terminal.
-type lockedStdout struct {
-	mu   sync.Mutex
-	out  io.Writer
-	file *os.File
-}
-
-func (w *lockedStdout) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.out.Write(p)
-}
-
-func (w *lockedStdout) Read(p []byte) (int, error) { return w.file.Read(p) }
-func (w *lockedStdout) Fd() uintptr                { return w.file.Fd() }
-
-// Close is a no-op: the process owns stdout and term.File wants the method.
-func (w *lockedStdout) Close() error { return nil }
-
 // programStatus mirrors each row's build and health cells to the terminal as
-// OSC 7501 program status. It holds no state of its own beyond what it last
-// reported: sync derives every record from the rows.
+// OSC 7501 program status: one record per row and cell under this run's
+// subtree, for terminals that list them (Rex), and a summary in the record
+// with no id, the only one herdr-core reads. It holds no state of its own
+// beyond what it last reported: sync derives every record from the rows.
+//
+// The summary rides on View, so Bubble Tea writes it and re-sends it when the
+// program resumes. The per-row records go out through tea.Raw, which Bubble
+// Tea runs as concurrent commands that can arrive out of order; see
+// statusQueue.
 type programStatus struct {
-	out    io.Writer
+	term   io.Writer
 	run    string
 	active map[statusKey]statusRecord
+	queued *statusQueue
+	// whole is the summary View reports. It starts idle and never goes back
+	// to none: clearing the record with no id clears every record in the pane.
+	whole statusReport
+	// herdr, inside herdr 0.9.5, also gets the summary through its CLI.
+	herdr *herdrReporter
 }
 
 type statusKey struct{ target, topic string }
-
-type statusReport struct{ state, msg string }
 
 // statusRecord is the id a record was reported under, so a change reuses it
 // instead of hashing the target again.
@@ -53,14 +48,39 @@ type statusRecord struct {
 	last statusReport
 }
 
-var (
-	reportBuilding    = statusReport{"working", "Building"}
-	reportBuildFailed = statusReport{"error", "Build failed"}
-	reportUnhealthy   = statusReport{"error", "Health check failed"}
-)
+func newProgramStatus(term io.Writer) *programStatus {
+	return &programStatus{
+		term: term, run: runID(), active: map[statusKey]statusRecord{},
+		queued: &statusQueue{}, whole: reportIdle,
+	}
+}
 
-func newProgramStatus(out io.Writer) *programStatus {
-	return &programStatus{out: out, run: runID(), active: map[statusKey]statusRecord{}}
+func (s *programStatus) summary() *tea.ProgramStatus {
+	return &tea.ProgramStatus{State: s.whole.state, App: "rerun", Message: s.whole.msg}
+}
+
+// statusQueue holds records until a tea.Raw writes them. Bubble Tea formats a
+// Raw's value with fmt.Sprint when it writes it, and String takes everything
+// queued by then, in order: whichever Raw lands first carries every record,
+// and the later ones find the queue empty. The lock keeps that true wherever
+// String runs, so an old error never lands after its clear.
+type statusQueue struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (q *statusQueue) add(seq string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.buf.WriteString(seq)
+}
+
+func (q *statusQueue) String() string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := q.buf.String()
+	q.buf.Reset()
+	return out
 }
 
 // runID names this run's subtree: two rerun instances watching the same target
@@ -73,47 +93,26 @@ func runID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// rowReports is what a row's cells say. A compose row's health is its
-// container's, not the service's, and a stopped row reports nothing.
-// The zero report means none.
-func rowReports(t *tuiTarget) (build, health statusReport) {
-	if t.spec.Kind == composeKind || t.state == stateStopped {
-		return
+// sync updates the summary, queues every record that changed since the last
+// call and clears the ones no row holds any more, removed rows included. It
+// returns the Raw that writes them, or nil when no record changed.
+func (s *programStatus) sync(targets []*tuiTarget) tea.Cmd {
+	rows := rowReports(targets)
+	s.whole = summarize(rows)
+	if s.herdr != nil {
+		s.herdr.report(s.whole)
 	}
-	switch {
-	case t.building:
-		build = reportBuilding
-	case t.buildFailed:
-		build = reportBuildFailed
-	}
-	if t.runStarted && t.state.up() && t.health == healthUnhealthy {
-		health = reportUnhealthy
-	}
-	return
-}
-
-// sync reports every record that changed since the last call and clears the
-// ones no row holds any more, removed rows included. It runs on the model's
-// event loop, not in a tea.Cmd: asynchronous writes could put an old error after its clear.
-func (s *programStatus) sync(targets []*tuiTarget) {
-	if s == nil {
-		return
-	}
-	if s.active == nil {
-		s.active = map[statusKey]statusRecord{}
-	}
-	want := make(map[statusKey]statusReport, 2*len(targets))
-	for _, t := range targets {
-		build, health := rowReports(t)
-		if build != (statusReport{}) {
-			want[statusKey{t.spec.Name, "build"}] = build
+	want := make(map[statusKey]statusReport, 2*len(rows))
+	for _, r := range rows {
+		if r.build != (statusReport{}) {
+			want[statusKey{r.target, "build"}] = r.build
 		}
-		if health != (statusReport{}) {
-			want[statusKey{t.spec.Name, "health"}] = health
+		if r.health != (statusReport{}) {
+			want[statusKey{r.target, "health"}] = r.health
 		}
 	}
-	// Only what changed pays for a flag lookup, a sort, or a hash. An idle
-	// spinner tick sends nothing.
+	// Only what changed pays for a sort or a hash. An idle spinner tick
+	// sends nothing.
 	var clears, reports []statusKey
 	for k := range s.active {
 		if _, ok := want[k]; !ok {
@@ -126,7 +125,7 @@ func (s *programStatus) sync(targets []*tuiTarget) {
 		}
 	}
 	if len(clears) == 0 && len(reports) == 0 {
-		return
+		return nil
 	}
 	byKey := func(a, b statusKey) int {
 		return cmp.Or(cmp.Compare(a.target, b.target), cmp.Compare(a.topic, b.topic))
@@ -134,17 +133,18 @@ func (s *programStatus) sync(targets []*tuiTarget) {
 	slices.SortFunc(clears, byKey)
 	slices.SortFunc(reports, byKey)
 	for _, k := range clears {
-		fmt.Fprintf(s.out, "\x1b]7501;id=%s:state=clear\x1b\\", s.idFor(k))
+		s.queued.add(ansi.ClearProgramStatusID(s.idFor(k)))
 		delete(s.active, k)
 	}
-	enc := base64.StdEncoding.EncodeToString
 	for _, k := range reports {
 		r := want[k]
 		id := s.idFor(k)
-		fmt.Fprintf(s.out, "\x1b]7501;id=%s:app=rerun:state=%s:title=%s:msg=%s\x1b\\",
-			id, r.state, enc([]byte(statusTitle(k.target))), enc([]byte(r.msg)))
+		s.queued.add(ansi.SetProgramStatus(ansi.ProgramStatus{
+			State: r.state, ID: id, App: "rerun", Title: statusTitle(k.target), Message: r.msg,
+		}))
 		s.active[k] = statusRecord{id: id, last: r}
 	}
+	return tea.Raw(s.queued)
 }
 
 // idFor is the record's id, computed once per target and key.
@@ -156,11 +156,14 @@ func (s *programStatus) idFor(k statusKey) string {
 	return fmt.Sprintf("rerun/%s/%x/%s", s.run, hash[:12], k.topic)
 }
 
-// close clears this run's subtree, on quit.
+// close clears every record in the pane, on quit: the summary has no id, so
+// it cannot be cleared alone, and Rex keeps a record after its program exits.
+// The renderer is gone by then, so the clear goes to the terminal itself.
 func (s *programStatus) close() {
-	if s != nil && len(s.active) > 0 {
-		fmt.Fprintf(s.out, "\x1b]7501;id=rerun/%s:state=clear\x1b\\", s.run)
-		clear(s.active)
+	io.WriteString(s.term, ansi.ClearProgramStatus)
+	clear(s.active)
+	if s.herdr != nil {
+		s.herdr.close()
 	}
 }
 
