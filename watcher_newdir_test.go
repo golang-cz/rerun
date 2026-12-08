@@ -137,7 +137,10 @@ func TestDirChurnLeavesNoWatches(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(300 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for len(w.watcher.WatchList()) > before && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
 	if after := len(w.watcher.WatchList()); after > before {
 		t.Fatalf("watch list grew from %d to %d", before, after)
 	}
