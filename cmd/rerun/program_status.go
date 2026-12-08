@@ -140,7 +140,8 @@ func newProgramStatus(term io.Writer) *programStatus {
 }
 
 func (s *programStatus) summary() *tea.ProgramStatus {
-	if s == nil {
+	// Nil until a summary was published: a nil later would make Bubble Tea clear the pane.
+	if s == nil || !s.anySummary {
 		return nil
 	}
 	return &tea.ProgramStatus{State: s.whole.state, App: "rerun", Message: s.whole.msg}

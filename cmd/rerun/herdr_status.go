@@ -103,15 +103,13 @@ func (h *herdrReporter) send(r statusReport) {
 		flags = append(flags, "--message", oneLine(r.msg))
 	}
 	err := h.call(h.ctx, "report-agent", herdrCallTimeout, flags...)
-	switch {
-	case err == nil:
+	if err == nil || h.ctx.Err() != nil {
+		// close cut a call short, but it may have reached herdr, so the pane needs a release.
 		h.reported = true
-	case h.ctx.Err() != nil:
-		// close cut the call short; that is not a herdr failure.
-	default:
-		h.failed = true
-		h.onErr(fmt.Errorf("herdr pane report-agent: %w", err))
+		return
 	}
+	h.failed = true
+	h.onErr(fmt.Errorf("herdr pane report-agent: %w", err))
 }
 
 // close stops the worker, cuts short any call in flight, and releases the pane if rerun ever reported to it.

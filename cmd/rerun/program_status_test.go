@@ -384,7 +384,9 @@ func TestProgramStatusSummaryInView(t *testing.T) {
 			t.Fatalf("view status = %+v, want %s %q", got, state, msg)
 		}
 	}
-	want(tea.ProgramStateIdle, "")
+	if got := m.View().ProgramStatus; got != nil {
+		t.Fatalf("a quiet run published %+v before any summary", got)
+	}
 	apply(event{kind: evBuildStarted, target: "api"})
 	want(tea.ProgramStateWorking, "Building api")
 	apply(event{kind: evBuildFailed, target: "api"})

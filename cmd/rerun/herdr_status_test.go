@@ -163,9 +163,16 @@ func TestHerdrReporterTurnsOffAfterFailure(t *testing.T) {
 	f.fail = errors.New("herdr: not found")
 	var errs []error
 	var mu sync.Mutex
-	h := newHerdrReporter("p1", f.run, func(err error) { mu.Lock(); errs = append(errs, err); mu.Unlock() })
+	failed := make(chan struct{}, 1)
+	h := newHerdrReporter("p1", f.run, func(err error) {
+		mu.Lock()
+		errs = append(errs, err)
+		mu.Unlock()
+		failed <- struct{}{}
+	})
 	h.report(statusReport{"working", "Building a"})
 	f.wait(t, 1)
+	<-failed // the worker has processed the failure before close can cut anything short
 	h.report(statusReport{"error", "a: build failed"})
 	h.close()
 	if n := len(f.snapshot()); n != 1 {
@@ -210,7 +217,12 @@ func TestSyncStatusFeedsHerdr(t *testing.T) {
 // Close must not wait out a report stuck in the CLI: the quit would hang on it.
 func TestHerdrCloseDoesNotWaitForInFlightReport(t *testing.T) {
 	entered := make(chan struct{})
+	released := make(chan struct{}, 1)
 	run := func(ctx context.Context, args ...string) error {
+		if args[1] == "release-agent" {
+			released <- struct{}{}
+			return nil
+		}
 		close(entered)
 		<-ctx.Done()
 		return ctx.Err()
@@ -223,11 +235,17 @@ func TestHerdrCloseDoesNotWaitForInFlightReport(t *testing.T) {
 	if d := time.Since(start); d > 500*time.Millisecond {
 		t.Fatalf("close took %v with a report in flight", d)
 	}
+	select {
+	case <-released:
+	default:
+		t.Fatal("quitting during the first report did not release the pane")
+	}
 }
 
 // A report that fails after a good one must not keep the pane held by rerun.
 func TestHerdrReleasesAfterLaterFailure(t *testing.T) {
 	seen := make(chan string, 8)
+	failed := make(chan error, 1)
 	calls := 0
 	run := func(_ context.Context, args ...string) error {
 		calls++
@@ -237,22 +255,18 @@ func TestHerdrReleasesAfterLaterFailure(t *testing.T) {
 		}
 		return nil
 	}
-	var errs []error
-	h := newHerdrReporter("p1", run, func(err error) { errs = append(errs, err) })
+	h := newHerdrReporter("p1", run, func(err error) { failed <- err })
 	h.report(statusReport{"working", "Building a"})
 	<-seen
 	h.report(statusReport{"error", "a: build failed"})
-	<-seen
+	<-failed // the worker has processed the failure before close can cut anything short
 	h.close()
 	var got []string
 	for len(seen) > 0 {
 		got = append(got, <-seen)
 	}
-	if !slices.Equal(got, []string{"release-agent"}) {
-		t.Fatalf("calls after close = %q, want one release-agent", got)
-	}
-	if len(errs) != 1 {
-		t.Fatalf("errors = %v, want the one failed report", errs)
+	if !slices.Equal(got, []string{"report-agent", "release-agent"}) {
+		t.Fatalf("calls after close = %q, want the failed report then one release-agent", got)
 	}
 }
 
