@@ -1,12 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -105,6 +105,7 @@ func TestHerdrReporterReportsAndReleases(t *testing.T) {
 	h.report(reportIdle)
 	f.wait(t, 1)
 	h.close()
+	h.close() // a repeated close must not release twice
 	calls := f.snapshot()
 	if len(calls) != 4 {
 		t.Fatalf("got %d calls, want 4: %q", len(calls), calls)
@@ -161,36 +162,41 @@ func TestHerdrReporterLatestWins(t *testing.T) {
 func TestHerdrReporterTurnsOffAfterFailure(t *testing.T) {
 	f := newFakeHerdr()
 	f.fail = errors.New("herdr: not found")
-	var errs []error
-	var mu sync.Mutex
-	failed := make(chan struct{}, 1)
-	h := newHerdrReporter("p1", f.run, func(err error) {
-		mu.Lock()
-		errs = append(errs, err)
-		mu.Unlock()
-		failed <- struct{}{}
-	})
+	var failures []error
+	h := newHerdrReporter("p1", f.run, func(err error) { failures = append(failures, err) })
 	h.report(statusReport{"working", "Building a"})
-	f.wait(t, 1)
-	<-failed // the worker has processed the failure before close can cut anything short
+	select {
+	case <-h.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not exit after the CLI failed")
+	}
 	h.report(statusReport{"error", "a: build failed"})
+	h.report(reportIdle) // replacing a queued state doesn't need a live worker
 	h.close()
 	if n := len(f.snapshot()); n != 1 {
 		t.Fatalf("herdr called %d times after failing, want 1", n)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "not found") {
-		t.Fatalf("errors = %v, want the one failure", errs)
+	if len(failures) != 1 || !errors.Is(failures[0], f.fail) {
+		t.Fatalf("errors = %v, want the one failure", failures)
 	}
 }
 
-func TestHerdrReporterNoReleaseWithoutReport(t *testing.T) {
+func TestQuietSyncDoesNotClaimHerdrPane(t *testing.T) {
+	var term bytes.Buffer
+	s := newProgramStatus(&term)
 	f := newFakeHerdr()
-	h := newHerdrReporter("p1", f.run, func(error) {})
-	h.close()
-	if calls := f.snapshot(); len(calls) != 0 {
-		t.Fatalf("released a pane it never reported: %q", calls)
+	s.herdr = newHerdrReporter("p1", f.run, func(err error) { t.Error(err) })
+	defer s.herdr.close()
+	rows := []*tuiTarget{{spec: Target{Name: "api"}, state: stateRunning}}
+	if cmd := s.sync(rows); cmd != nil || s.summary() != nil {
+		t.Fatal("quiet sync published OSC status")
+	}
+	if got := s.herdr.last; got != (statusReport{}) {
+		t.Fatalf("quiet sync queued a herdr report: %+v", got)
+	}
+	s.close()
+	if calls := f.snapshot(); len(calls) != 0 || term.Len() != 0 {
+		t.Fatalf("quiet run made herdr calls %q or wrote %q", calls, term.String())
 	}
 }
 
