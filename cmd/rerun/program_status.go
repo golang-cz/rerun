@@ -10,7 +10,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -128,27 +127,17 @@ func (s *programStatus) summary() *tea.ProgramStatus {
 }
 
 // statusQueue holds records in sync order even if tea.Raw commands arrive out of order.
-// String drains the queue: only the terminal writer should format it, never a logger or filter.
+// Both ends run on the event loop: add in Update, String when Bubble Tea formats the RawMsg.
+// String drains the queue, so only the terminal writer may format it.
 type statusQueue struct {
-	mu  sync.Mutex
 	buf strings.Builder
 }
 
-func (q *statusQueue) add(seq string) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.buf.WriteString(seq)
-}
+func (q *statusQueue) add(seq string) { q.buf.WriteString(seq) }
 
-func (q *statusQueue) empty() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.buf.Len() == 0
-}
+func (q *statusQueue) empty() bool { return q.buf.Len() == 0 }
 
 func (q *statusQueue) String() string {
-	q.mu.Lock()
-	defer q.mu.Unlock()
 	out := q.buf.String()
 	q.buf.Reset()
 	return out

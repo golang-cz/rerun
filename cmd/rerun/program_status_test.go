@@ -256,25 +256,6 @@ func TestStatusFlushKeepsOrderAcrossWrites(t *testing.T) {
 	}
 }
 
-func TestStatusQueueConcurrentDrain(t *testing.T) {
-	var q statusQueue
-	done := make(chan string)
-	go func() {
-		var got strings.Builder
-		for range 1000 {
-			got.WriteString(q.String())
-		}
-		done <- got.String()
-	}()
-	for range 1000 {
-		q.add("record;")
-	}
-	drained := <-done
-	if drained+q.String() != strings.Repeat("record;", 1000) {
-		t.Fatal("concurrent drain lost or duplicated records")
-	}
-}
-
 func TestPendingStopDrainKeepsOutputDropsRunState(t *testing.T) {
 	m := newTestModel(t, target("api"))
 	row := m.targets[0]
