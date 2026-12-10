@@ -10,7 +10,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -44,45 +43,36 @@ var (
 	reportIdle        = statusReport{state: ansi.ProgramStateIdle}
 )
 
-// rowReport is one row's build and health; records and summary both derive from it.
-type rowReport struct {
-	target        string
-	build, health statusReport
-}
-
-// rowReports reads every row once. A compose row's health is its container's, not the service's.
-func rowReports(targets []*tuiTarget) []rowReport {
-	rows := make([]rowReport, len(targets))
-	for i, t := range targets {
-		rows[i].target = t.spec.Name
-		if t.spec.Kind == composeKind || t.state == stateStopped {
-			continue
-		}
-		switch {
-		case t.building:
-			rows[i].build = reportBuilding
-		case t.buildFailed:
-			rows[i].build = reportBuildFailed
-		}
-		if t.runStarted && t.state.up() && t.health == healthUnhealthy {
-			rows[i].health = reportUnhealthy
-		}
+// targetStatus excludes stopped rows and compose rows (their health belongs to the container).
+func targetStatus(t *tuiTarget) (build, health statusReport) {
+	if t.spec.Kind == composeKind || t.state == stateStopped {
+		return
 	}
-	return rows
+	switch {
+	case t.building:
+		build = reportBuilding
+	case t.buildFailed:
+		build = reportBuildFailed
+	}
+	if t.runStarted && t.state.up() && t.health == healthUnhealthy {
+		health = reportUnhealthy
+	}
+	return
 }
 
-// summarize is rerun as a whole: an error names the failing targets, else anything building is working.
-func summarize(rows []rowReport) statusReport {
+// summarize reports errors before builds in progress, naming the affected targets.
+func summarize(targets []*tuiTarget) statusReport {
 	var failed, unhealthy, building []string
-	for _, r := range rows {
-		switch r.build {
+	for _, t := range targets {
+		build, health := targetStatus(t)
+		switch build {
 		case reportBuildFailed:
-			failed = append(failed, r.target)
+			failed = append(failed, t.spec.Name)
 		case reportBuilding:
-			building = append(building, r.target)
+			building = append(building, t.spec.Name)
 		}
-		if r.health == reportUnhealthy {
-			unhealthy = append(unhealthy, r.target)
+		if health == reportUnhealthy {
+			unhealthy = append(unhealthy, t.spec.Name)
 		}
 	}
 	var errs []string
@@ -113,48 +103,39 @@ func nameList(names []string) string {
 type programStatus struct {
 	term   io.Writer
 	run    string
-	active map[statusKey]statusRecord
+	active map[statusKey]statusReport
 	// queued carries the per-row records through tea.Raw; the summary rides on View instead.
-	queued *statusQueue
-	// whole is the summary View reports; it starts idle.
+	queued statusQueue
+	// whole stays zero until the first non-idle summary.
 	whole statusReport
-	// anyRecord and anySummary tell close what the terminal may still hold.
-	anyRecord, anySummary bool
 	// herdr, inside herdr 0.9.5, also gets the summary through its CLI.
 	herdr *herdrReporter
 }
 
 type statusKey struct{ target, topic string }
 
-// statusRecord keeps the id a record was reported under, so a change reuses it.
-type statusRecord struct {
-	id   string
-	last statusReport
-}
-
 func newProgramStatus(term io.Writer) *programStatus {
-	return &programStatus{
-		term: term, run: runID(), active: map[statusKey]statusRecord{},
-		queued: &statusQueue{}, whole: reportIdle,
-	}
+	return &programStatus{term: term, run: runID(), active: make(map[statusKey]statusReport)}
 }
 
 func (s *programStatus) summary() *tea.ProgramStatus {
 	// Nil until a summary was published: a nil later would make Bubble Tea clear the pane.
-	if s == nil || !s.anySummary {
+	if s == nil || s.whole == (statusReport{}) {
 		return nil
 	}
 	return &tea.ProgramStatus{State: s.whole.state, App: "rerun", Message: s.whole.msg}
 }
 
-// statusQueue holds records until a tea.Raw writes them, in order.
+// statusQueue holds records in sync order even if tea.Raw commands arrive out of order.
+// Both ends run on the event loop: add in Update, String when Bubble Tea formats the RawMsg.
+// String drains the queue, so only the terminal writer may format it.
 type statusQueue struct {
 	buf strings.Builder
 }
 
-func (q *statusQueue) add(seq string) {
-	q.buf.WriteString(seq)
-}
+func (q *statusQueue) add(seq string) { q.buf.WriteString(seq) }
+
+func (q *statusQueue) empty() bool { return q.buf.Len() == 0 }
 
 func (q *statusQueue) String() string {
 	out := q.buf.String()
@@ -176,21 +157,24 @@ func (s *programStatus) sync(targets []*tuiTarget) tea.Cmd {
 	if s == nil {
 		return nil
 	}
-	rows := rowReports(targets)
-	s.whole = summarize(rows)
-	if s.whole != reportIdle {
-		s.anySummary = true
-	}
-	if s.herdr != nil {
-		s.herdr.report(s.whole)
-	}
-	want := make(map[statusKey]statusReport, 2*len(rows))
-	for _, r := range rows {
-		if r.build != (statusReport{}) {
-			want[statusKey{r.target, "build"}] = r.build
+	next := summarize(targets)
+	if s.whole != (statusReport{}) || next != reportIdle {
+		s.whole = next
+		if s.herdr != nil {
+			s.herdr.report(next)
 		}
-		if r.health != (statusReport{}) {
-			want[statusKey{r.target, "health"}] = r.health
+	}
+	if next == reportIdle && len(s.active) == 0 {
+		return nil
+	}
+	want := make(map[statusKey]statusReport)
+	for _, t := range targets {
+		build, health := targetStatus(t)
+		if build != (statusReport{}) {
+			want[statusKey{t.spec.Name, "build"}] = build
+		}
+		if health != (statusReport{}) {
+			want[statusKey{t.spec.Name, "health"}] = health
 		}
 	}
 	// Only what changed pays for a sort or a hash. An idle spinner tick sends nothing.
@@ -201,7 +185,7 @@ func (s *programStatus) sync(targets []*tuiTarget) tea.Cmd {
 		}
 	}
 	for k, r := range want {
-		if rec, ok := s.active[k]; !ok || rec.last != r {
+		if s.active[k] != r {
 			reports = append(reports, k)
 		}
 	}
@@ -219,64 +203,36 @@ func (s *programStatus) sync(targets []*tuiTarget) tea.Cmd {
 	}
 	for _, k := range reports {
 		r := want[k]
-		id := s.idFor(k)
 		seq := ansi.SetProgramStatus(ansi.ProgramStatus{
-			State: r.state, ID: id, App: "rerun", Title: statusTitle(k.target), Message: r.msg,
+			State: r.state, ID: s.idFor(k), App: "rerun", Title: k.target, Message: r.msg,
 		})
 		// An id or state the protocol rejects is not stored, so the next sync retries it.
 		if seq == "" {
 			continue
 		}
 		s.queued.add(seq)
-		s.active[k] = statusRecord{id: id, last: r}
-		s.anyRecord = true
+		s.active[k] = r
 	}
-	return tea.Raw(s.queued)
+	if s.queued.empty() {
+		return nil
+	}
+	return tea.Raw(&s.queued)
 }
 
-// idFor is the record's id: stable per run, target and topic, so a resume re-sends the same ids.
 func (s *programStatus) idFor(k statusKey) string {
-	if rec, ok := s.active[k]; ok {
-		return rec.id
-	}
 	hash := sha256.Sum256([]byte(k.target))
 	return fmt.Sprintf("rerun/%s/%x/%s", s.run, hash[:12], k.topic)
 }
 
-// resume forgets the records so the next sync re-sends them: suspend may have cost the terminal its copies.
-func (s *programStatus) resume() {
-	if s == nil {
-		return
-	}
-	clear(s.active)
-}
-
-// close clears this run's records on quit, straight to term: the renderer is gone by then.
+// close clears the pane-wide summary and all per-target records after the renderer exits.
 func (s *programStatus) close() {
 	if s == nil {
 		return
 	}
-	if s.anyRecord {
-		io.WriteString(s.term, ansi.ClearProgramStatusID("rerun/"+s.run))
-	}
-	// The no-id clear wipes every record in the pane, so it goes only if we published a summary.
-	if s.anySummary {
+	if s.whole != (statusReport{}) {
 		io.WriteString(s.term, ansi.ClearProgramStatus)
 	}
 	if s.herdr != nil {
 		s.herdr.close()
 	}
-}
-
-// statusTitle is the target name as printable UTF-8 of at most 192 bytes.
-func statusTitle(name string) string {
-	title := printable(name, false)
-	if len(title) <= 192 {
-		return title
-	}
-	n := 192
-	for n > 0 && !utf8.RuneStart(title[n]) {
-		n--
-	}
-	return title[:n]
 }

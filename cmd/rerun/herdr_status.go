@@ -38,14 +38,12 @@ type herdrReporter struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	latest chan statusReport
-	stop   chan struct{}
 	done   chan struct{}
 	// last is the event loop's last queued state, so an unchanged state sends nothing.
 	last statusReport
-	// seq, reported and failed belong to the worker until done closes.
+	// seq and reported belong to the worker until done closes.
 	seq      int64
 	reported bool
-	failed   bool
 }
 
 func newHerdrReporter(pane string, run herdrRunner, onErr func(error)) *herdrReporter {
@@ -54,7 +52,6 @@ func newHerdrReporter(pane string, run herdrRunner, onErr func(error)) *herdrRep
 		pane: pane, run: run, onErr: onErr,
 		ctx: ctx, cancel: cancel,
 		latest: make(chan statusReport, 1),
-		stop:   make(chan struct{}),
 		done:   make(chan struct{}),
 	}
 	go h.loop()
@@ -78,26 +75,19 @@ func (h *herdrReporter) report(r statusReport) {
 func (h *herdrReporter) loop() {
 	defer close(h.done)
 	for {
-		// Stop wins over a queued state, so no call starts after close.
 		select {
-		case <-h.stop:
+		case <-h.ctx.Done():
 			return
-		default:
-		}
-		select {
 		case r := <-h.latest:
-			h.send(r)
-		case <-h.stop:
-			return
+			if h.ctx.Err() != nil || !h.send(r) {
+				return
+			}
 		}
 	}
 }
 
-// send reports r unless herdr already failed: a broken herdr must never fail rerun.
-func (h *herdrReporter) send(r statusReport) {
-	if h.failed {
-		return
-	}
+// send returns false on a CLI failure so a broken reporter stops without failing rerun.
+func (h *herdrReporter) send(r statusReport) bool {
 	flags := []string{"--state", herdrState(r.state)}
 	if r.msg != "" {
 		flags = append(flags, "--message", oneLine(r.msg))
@@ -106,27 +96,20 @@ func (h *herdrReporter) send(r statusReport) {
 	if err == nil || h.ctx.Err() != nil {
 		// close cut a call short, but it may have reached herdr, so the pane needs a release.
 		h.reported = true
-		return
+		return true
 	}
-	h.failed = true
 	h.onErr(fmt.Errorf("herdr pane report-agent: %w", err))
+	return false
 }
 
 // close stops the worker, cuts short any call in flight, and releases the pane if rerun ever reported to it.
 func (h *herdrReporter) close() {
-	close(h.stop)
 	h.cancel()
 	<-h.done
-	h.release()
-}
-
-// release hands the pane back on a fresh context: the cancelled one would fail it.
-func (h *herdrReporter) release() {
-	if !h.reported {
-		return
-	}
-	if err := h.call(context.Background(), "release-agent", herdrReleaseTimeout); err != nil {
-		h.onErr(fmt.Errorf("herdr pane release-agent: %w", err))
+	if h.reported {
+		// Best effort: the TUI can no longer display an error, and the worker context is cancelled.
+		_ = h.call(context.Background(), "release-agent", herdrReleaseTimeout)
+		h.reported = false
 	}
 }
 
