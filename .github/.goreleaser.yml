@@ -1,4 +1,6 @@
 # See documentation at https://goreleaser.com/customization/build.
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+
 version: 2
 
 project_name: rerun
@@ -6,6 +8,8 @@ project_name: rerun
 builds:
   - main: ./cmd/rerun
     binary: rerun
+    env:
+      - CGO_ENABLED=0
     goos:
       - darwin
       - linux
@@ -31,30 +35,25 @@ changelog:
 
 release:
   replace_existing_artifacts: true
+  # Overwrite notes typed in the GitHub UI, so the header always applies.
   mode: replace
-  footer: |
-    ## Homebrew
-    ```
-    brew install golang-cz/tap/rerun
-    ```
-
-    ## Build from source
-    ```
-    go install -ldflags="-s -w -X main.version={{ .Env.RERUN_VERSION }}" github.com/golang-cz/rerun/cmd/rerun@v{{.Version}}
-    ```
-
-    ## Golang (go.mod tool)
-    ```
+  header: |
+    ## Install
+    ```sh
+    # Go tool (pinned in go.mod), run with: go tool rerun
     go get -tool github.com/golang-cz/rerun/cmd/rerun@v{{.Version}}
 
-    # run with
-    go run github.com/golang-cz/rerun/cmd/rerun
+    # Go install
+    go install -ldflags="-s -w -X main.version={{ .Env.RERUN_VERSION }}" github.com/golang-cz/rerun/cmd/rerun@v{{.Version}}
+
+    # Homebrew
+    brew install golang-cz/tap/rerun
+
+    # Agent skill
+    npx skills add golang-cz/rerun
     ```
 
-    ## Download binaries
-    macOS: [amd64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.darwin-amd64), [arm64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.darwin-arm64) (Apple Silicon)
-    Linux: [amd64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.linux-amd64), [arm64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.linux-arm64)
-    Windows: [amd64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.windows-amd64.exe), [arm64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.windows-arm64.exe)
+    Binaries: macOS [arm64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.darwin-arm64), [amd64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.darwin-amd64) · Linux [amd64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.linux-amd64), [arm64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.linux-arm64) · Windows [amd64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.windows-amd64.exe), [arm64](https://github.com/golang-cz/rerun/releases/download/v{{.Version}}/rerun.windows-arm64.exe)
 
 brews:
   - name: rerun
